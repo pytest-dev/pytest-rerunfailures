@@ -1099,6 +1099,7 @@ class _JUnitXmlRerunHooks:
     def __init__(self, config):
         self.config = config
         self._passed_calls = {}
+        self._reran = set()
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_logreport(self, report):
@@ -1111,16 +1112,31 @@ class _JUnitXmlRerunHooks:
         if xml is not None and report.when == "teardown":
             passed_calls = self._passed_calls.pop(key, 0)
 
+        rerun_teardown = bool(getattr(report, "rerun_teardown", False))
+        if rerun_teardown:
+            self._reran.add(key)
+
+        # A rerun's own passing call is not a finished test. Before pytest 9.1
+        # the final pass plus a teardown error is counted twice as well
+        # (pytest-dev/pytest#3850); 9.1 subtracts that pair itself.
         if (
-            xml is None
-            or report.when != "teardown"
-            or not getattr(report, "rerun_teardown", False)
+            xml is not None
+            and passed_calls
+            and report.when == "teardown"
+            and (
+                rerun_teardown
+                or (
+                    report.failed
+                    and key in self._reran
+                    and pytest.version_tuple < (9, 1)
+                )
+            )
         ):
+            xml.stats["passed"] -= passed_calls
+
+        if xml is None or report.when != "teardown" or not rerun_teardown:
             result = yield
             return result
-
-        if passed_calls:
-            xml.stats["passed"] -= passed_calls
 
         original = xml.finalize
 
