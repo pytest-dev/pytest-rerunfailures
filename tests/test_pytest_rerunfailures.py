@@ -3956,6 +3956,58 @@ def test_max_suite_reruns_exhausted_after_teardown(
         result.stdout.fnmatch_lines("*ValueError: module teardown error*")
 
 
+def test_max_suite_reruns_exhausted_logs_call_before_teardown(testdir):
+    testdir.makeconftest(
+        """
+        from pathlib import Path
+        import pytest
+
+        @pytest.hookimpl(wrapper=True, tryfirst=True)
+        def pytest_runtest_teardown(item, nextitem):
+            try:
+                return (yield)
+            finally:
+                if item.name == "test_fail":
+                    # Another worker reserves the last slot after this
+                    # worker suspended its finalizers.
+                    assert item.config.failures_db.try_increment_suite_reruns(1)
+
+        def pytest_runtest_logreport(report):
+            if report.nodeid.endswith("test_fail"):
+                with Path("events").open("a") as f:
+                    f.write(f"report {report.when}\\n")
+        """
+    )
+    testdir.makepyfile(
+        test_first="""
+        from pathlib import Path
+        import pytest
+
+        @pytest.fixture(scope="module", autouse=True)
+        def module_fixture():
+            yield
+            with Path("events").open("a") as f:
+                f.write("module teardown\\n")
+
+        def test_fail():
+            assert False
+        """,
+        test_second="""
+        def test_pass():
+            pass
+        """,
+    )
+    result = testdir.runpytest("--reruns", "1", "--max-suite-reruns", "1")
+    assert_outcomes(result, passed=1, failed=1)
+    events = (testdir.tmpdir / "events").read_text("utf-8").splitlines()
+    assert events == [
+        "report setup",
+        "report call",
+        "module teardown",
+        "report teardown",
+    ]
+
+
 def test_max_suite_reruns_preserves_fixture_teardown_when_exhausted(testdir):
     testdir.makepyfile(
         """

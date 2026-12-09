@@ -1169,6 +1169,20 @@ def _teardown_suspended_finalizers(item, excinfo, report):
     return pytest.TestReport.from_item_and_call(item, teardown_call)
 
 
+def _finish_denied_teardown(item, report):
+    """Return the teardown report of an attempt whose re-run was denied.
+
+    Called when the loop reaches the teardown report, so the reports of the
+    earlier phases are logged before the held back scopes are torn down.
+    """
+    teardown_excinfos = item._rerun_condition_excinfos.get("teardown", ())
+    report = _teardown_suspended_finalizers(
+        item, teardown_excinfos[-1] if teardown_excinfos else None, report
+    )
+    report.rerun = item.execution_count - 1
+    return report
+
+
 def pytest_runtest_teardown(item, nextitem):
     # pytest_runtest_makereport needs both of these to finish a teardown this
     # hook left half done because it expected a re-run.
@@ -1308,6 +1322,10 @@ def pytest_runtest_protocol(item, nextitem):
             if rerun_triggered or rerun_denied:
                 if rerun_triggered and report.failed:
                     report.outcome = "rerun"
+                if rerun_denied and report.when == "teardown":
+                    report = reports[report_index] = _finish_denied_teardown(
+                        item, report
+                    )
                 item.ihook.pytest_runtest_logreport(report=report)
             elif (
                 condition
@@ -1333,16 +1351,11 @@ def pytest_runtest_protocol(item, nextitem):
                         rerun_denied = True
                         # Another worker may have exhausted the cap after
                         # teardown suspended this item's higher-scope fixtures.
-                        teardown_excinfos = item._rerun_condition_excinfos.get(
-                            "teardown", ()
-                        )
-                        reports[-1] = _teardown_suspended_finalizers(
-                            item,
-                            teardown_excinfos[-1] if teardown_excinfos else None,
-                            reports[-1],
-                        )
-                        report = reports[report_index]
-                        report.rerun = item.execution_count - 1
+                        # Those are torn down with the teardown report.
+                        if report.when == "teardown":
+                            report = reports[report_index] = _finish_denied_teardown(
+                                item, report
+                            )
                         item.ihook.pytest_runtest_logreport(report=report)
                         continue
 
