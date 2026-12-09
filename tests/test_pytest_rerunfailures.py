@@ -617,8 +617,16 @@ def test_reruns_if_flaky_mark_is_called_with_positional_argument(testdir):
     assert_outcomes(result, passed=1, rerun=2)
 
 
+@pytest.fixture
+def pytest_timeout(monkeypatch):
+    pytest_timeout = pytest.importorskip("pytest_timeout")
+    # pytest-timeout disables itself for the rest of the process once pdb has
+    # been entered (e.g. by the in-process --pdb tests), so re-enable it.
+    monkeypatch.setattr(pytest_timeout, "SUPPRESS_TIMEOUT", False)
+
+
+@pytest.mark.usefixtures("pytest_timeout")
 def test_pytest_timeout_applies_to_each_rerun(testdir):
-    pytest.importorskip("pytest_timeout")
     testdir.makepyfile(
         """
         import time
@@ -635,8 +643,8 @@ def test_pytest_timeout_applies_to_each_rerun(testdir):
     assert_outcomes(result, passed=0, failed=1, rerun=1)
 
 
+@pytest.mark.usefixtures("pytest_timeout")
 def test_pytest_timeout_does_not_fire_during_rerun_delay(testdir):
-    pytest.importorskip("pytest_timeout")
     testdir.makepyfile(
         f"""
         def test_fail():
