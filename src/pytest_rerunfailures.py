@@ -1317,6 +1317,9 @@ def pytest_runtest_protocol(item, nextitem):
         condition = get_reruns_condition(item, _get_reruns_condition_failures(item))
         rerun_triggered = False
         rerun_denied = False
+        # Failures held back for a rerun that another phase is expected to
+        # carry. They are logged after all if that rerun is denied.
+        deferred_reports = []
         for report_index, report in enumerate(reports):  # setup, call, teardown
             report.rerun = item.execution_count - 1
             if rerun_triggered or rerun_denied:
@@ -1338,6 +1341,7 @@ def pytest_runtest_protocol(item, nextitem):
                 # Another failed phase matched the condition and will carry
                 # this intermediate attempt's rerun report. Do not publish a
                 # nonmatching failure as a final result first.
+                deferred_reports.append(report)
                 continue
             elif _should_not_rerun(item, report, reruns, condition):
                 # no rerun needed or one already triggered, log normally
@@ -1349,6 +1353,9 @@ def pytest_runtest_protocol(item, nextitem):
                     if not db.try_increment_suite_reruns(max_suite_reruns):
                         # Suite-wide limit exhausted -- log as final failure.
                         rerun_denied = True
+                        for deferred_report in deferred_reports:
+                            item.ihook.pytest_runtest_logreport(report=deferred_report)
+                        deferred_reports.clear()
                         # Another worker may have exhausted the cap after
                         # teardown suspended this item's higher-scope fixtures.
                         # Those are torn down with the teardown report.

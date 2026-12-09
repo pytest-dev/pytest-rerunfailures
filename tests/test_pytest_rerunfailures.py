@@ -3941,15 +3941,11 @@ def test_max_suite_reruns_exhausted_after_teardown(
         """,
     )
     result = testdir.runpytest("--reruns", "1", "--max-suite-reruns", "1")
-    if teardown_condition:
-        # The selected teardown report must include the later cleanup error.
-        outcomes = result.parseoutcomes()
-        assert outcomes["passed"] == 1
-        assert outcomes["errors"] == 1
-    else:
-        assert_outcomes(
-            result, passed=1, failed=1, error=int(function_error or module_error)
-        )
+    # With a teardown condition, the selected teardown report must also carry
+    # the later cleanup error.
+    assert_outcomes(
+        result, passed=1, failed=1, error=int(function_error or module_error)
+    )
     if function_error:
         result.stdout.fnmatch_lines("*RuntimeError: function teardown error*")
     if module_error:
