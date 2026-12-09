@@ -16,6 +16,10 @@ from itertools import chain
 from typing import Any
 
 import pytest
+
+# LogXML is private: xml_key, stats, and replacing finalize on the instance.
+# pytest < 9.1 counts a passing call plus a teardown error as two tests
+# (pytest-dev/pytest#3850).
 from _pytest.junitxml import xml_key
 from _pytest.outcomes import Exit, fail
 from _pytest.runner import runtestprotocol
@@ -1093,6 +1097,31 @@ def _junitxml_case_key(report):
     )
 
 
+def _open_junit_reporter(xml, report):
+    workernode = getattr(report, "node", None)
+    node_ids = [report.nodeid]
+    report_id = getattr(report, "id", None)
+    if report_id is not None:
+        node_ids.insert(0, report_id)
+    for node_id in node_ids:
+        reporter = xml.node_reporters.get((node_id, workernode))
+        if reporter is not None:
+            return reporter
+    return None
+
+
+def _drop_last_nodes(nodes, tag, count):
+    if count <= 0:
+        return
+    kept = []
+    for node in reversed(nodes):
+        if count and node.tag == tag:
+            count -= 1
+            continue
+        kept.append(node)
+    nodes[:] = list(reversed(kept))
+
+
 class _JUnitXmlRerunHooks:
     """Stop a rerun attempt's teardown from closing the junit testcase."""
 
@@ -1100,17 +1129,29 @@ class _JUnitXmlRerunHooks:
         self.config = config
         self._passed_calls = {}
         self._reran = set()
+        self._subtest_passes = {}
+        self._subtest_failures = {}
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_logreport(self, report):
         xml = self.config.stash.get(xml_key, None)
         key = _junitxml_case_key(report)
-        if xml is not None and report.when == "call" and report.passed:
+        is_subtest = SubtestReport is not None and isinstance(report, SubtestReport)
+        if xml is not None and is_subtest:
+            if report.failed:
+                self._subtest_failures[key] = self._subtest_failures.get(key, 0) + 1
+            elif report.passed:
+                self._subtest_passes[key] = self._subtest_passes.get(key, 0) + 1
+        elif xml is not None and report.when == "call" and report.passed:
             self._passed_calls[key] = self._passed_calls.get(key, 0) + 1
 
         passed_calls = 0
+        subtest_passes = 0
+        subtest_failures = 0
         if xml is not None and report.when == "teardown":
             passed_calls = self._passed_calls.pop(key, 0)
+            subtest_passes = self._subtest_passes.pop(key, 0)
+            subtest_failures = self._subtest_failures.pop(key, 0)
 
         rerun_teardown = bool(getattr(report, "rerun_teardown", False))
         if rerun_teardown:
@@ -1119,25 +1160,27 @@ class _JUnitXmlRerunHooks:
         # A rerun's own passing call is not a finished test. Before pytest 9.1
         # the final pass plus a teardown error is counted twice as well
         # (pytest-dev/pytest#3850); 9.1 subtracts that pair itself.
-        if (
+        if xml is not None and report.when == "teardown" and rerun_teardown:
+            xml.stats["passed"] -= passed_calls + subtest_passes
+        elif (
             xml is not None
             and passed_calls
             and report.when == "teardown"
-            and (
-                rerun_teardown
-                or (
-                    report.failed
-                    and key in self._reran
-                    and pytest.version_tuple < (9, 1)
-                )
-            )
+            and report.failed
+            and key in self._reran
+            and pytest.version_tuple < (9, 1)
         ):
             xml.stats["passed"] -= passed_calls
+
+        if report.when == "teardown" and not rerun_teardown:
+            self._reran.discard(key)
 
         if xml is None or report.when != "teardown" or not rerun_teardown:
             result = yield
             return result
 
+        reporter = _open_junit_reporter(xml, report)
+        kept_nodes = len(reporter.nodes) if reporter is not None else None
         original = xml.finalize
 
         def keep_testcase_open(rerun_report):
@@ -1149,6 +1192,12 @@ class _JUnitXmlRerunHooks:
             result = yield
         finally:
             del xml.finalize
+            if reporter is not None and kept_nodes is not None:
+                del reporter.nodes[kept_nodes:]
+            if subtest_failures:
+                xml.stats["failure"] -= subtest_failures
+                if reporter is not None:
+                    _drop_last_nodes(reporter.nodes, "failure", subtest_failures)
         return result
 
 
@@ -1371,6 +1420,11 @@ def pytest_runtest_protocol(item, nextitem):
     need_to_run = True
     while need_to_run:
         item.execution_count += 1
+        # Captured output is stored on the item and would otherwise pile up
+        # across attempts in the junit testcase.
+        sections = getattr(item, "_report_sections", None)
+        if sections is not None:
+            sections.clear()
         item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
         reports = runtestprotocol(item, nextitem=nextitem, log=False)
 

@@ -1426,6 +1426,65 @@ def test_junitxml_teardown_rerun_stays_one_testcase(testdir):
     assert cases[0].find("failure") is None
 
 
+def test_junitxml_rerun_keeps_final_attempt_output(testdir):
+    testdir.makepyfile(
+        """
+        def test_flaky(request):
+            print(f"out {request.node.execution_count}")
+            import sys
+            sys.stderr.write(f"err {request.node.execution_count}\\n")
+            assert request.node.execution_count == 3
+        """
+    )
+    result = testdir.runpytest(
+        "--reruns",
+        "2",
+        "-o",
+        "junit_logging=all",
+        "--junitxml=report.xml",
+    )
+    assert_outcomes(result, passed=1, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    outs = cases[0].findall("system-out")
+    errs = cases[0].findall("system-err")
+    assert len(outs) == 1
+    assert len(errs) == 1
+    assert "out 3" in outs[0].text
+    assert "out 1" not in outs[0].text
+    assert "out 2" not in outs[0].text
+    assert "err 3" in errs[0].text
+    assert "err 1" not in errs[0].text
+    assert "err 2" not in errs[0].text
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_junitxml_rerun_drops_failed_subtest(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_sub(subtests):
+            global calls
+            calls += 1
+            with subtests.test(msg="inner"):
+                assert calls > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_sub"]
+    assert suite.get("tests") == "2"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    assert cases[0].find("failure") is None
+
+
 def test_single_attempt_triggers_at_most_one_rerun(testdir):
     testdir.makepyfile("def test_fail(failing_teardown): assert False")
     testdir.makeconftest(
