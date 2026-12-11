@@ -1,6 +1,7 @@
 import random
 import re
 import time
+import xml.etree.ElementTree as ET
 from textwrap import indent
 from types import SimpleNamespace
 from unittest import mock
@@ -68,6 +69,12 @@ def check_outcome_field(outcomes, field_name, expected_value):
         f"outcomes.{field_name} has unexpected value. "
         f"Expected '{expected_value}' but got '{field_value}'"
     )
+
+
+def junitxml_suite(testdir, name="report.xml"):
+    root = ET.parse(str(testdir.tmpdir.join(name))).getroot()  # noqa: S314
+    suite = root.find("testsuite")
+    return suite, suite.findall("testcase")
 
 
 def assert_outcomes(
@@ -1338,6 +1345,250 @@ def test_rerun_report_includes_teardown_from_each_attempt(testdir):
         "('call', 'failed', 1), ('teardown', 'passed', 1)]"
     )
     assert expected_reports in result.stdout.str()
+
+
+def test_junitxml_rerun_does_not_add_a_testcase(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_solid():
+            assert True
+
+        def test_flaky():
+            global calls
+            calls += 1
+            assert calls > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=2, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    names = [case.get("name") for case in cases]
+    assert names.count("test_flaky") == 1
+    assert names.count("test_solid") == 1
+    assert len(cases) == int(suite.get("tests")) == 2
+    assert suite.get("failures") == "0"
+    assert all(
+        case.find("failure") is None and case.find("error") is None for case in cases
+    )
+
+
+def test_junitxml_failed_reruns_stay_one_testcase(testdir):
+    testdir.makepyfile("def test_fails(): assert False")
+    result = testdir.runpytest("--reruns", "2", "--junitxml=report.xml")
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "1"
+    assert suite.get("errors") == "0"
+    assert len(cases[0].findall("failure")) == 1
+    assert cases[0].find("error") is None
+
+
+@pytest.mark.skipif(not has_xdist, reason="requires xdist")
+def test_junitxml_rerun_does_not_add_a_testcase_with_xdist(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_flaky():
+            global calls
+            calls += 1
+            assert calls > 1
+        """
+    )
+    result = testdir.runpytest(
+        "-p", "xdist", "-n", "1", "--reruns", "1", "--junitxml=report.xml"
+    )
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_flaky"]
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "0"
+    assert cases[0].find("failure") is None
+
+
+def test_junitxml_teardown_rerun_stays_one_testcase(testdir):
+    testdir.makepyfile(
+        """
+        import pytest
+
+        @pytest.fixture(autouse=True)
+        def fixture():
+            yield
+            assert False
+
+        def test_example():
+            pass
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=2, error=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_example"]
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("errors") == "1"
+    assert suite.get("failures") == "0"
+    assert len(cases[0].findall("error")) == 1
+    assert cases[0].find("failure") is None
+
+
+def test_junitxml_rerun_keeps_final_attempt_output(testdir):
+    testdir.makepyfile(
+        """
+        def test_flaky(request):
+            print(f"out {request.node.execution_count}")
+            import sys
+            sys.stderr.write(f"err {request.node.execution_count}\\n")
+            assert request.node.execution_count == 3
+        """
+    )
+    result = testdir.runpytest(
+        "--reruns",
+        "2",
+        "-o",
+        "junit_logging=all",
+        "--junitxml=report.xml",
+    )
+    assert_outcomes(result, passed=1, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    outs = cases[0].findall("system-out")
+    errs = cases[0].findall("system-err")
+    assert len(outs) == 1
+    assert len(errs) == 1
+    assert "out 3" in outs[0].text
+    assert "out 1" not in outs[0].text
+    assert "out 2" not in outs[0].text
+    assert "err 3" in errs[0].text
+    assert "err 1" not in errs[0].text
+    assert "err 2" not in errs[0].text
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_junitxml_rerun_drops_failed_subtest(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_sub(subtests):
+            global calls
+            calls += 1
+            with subtests.test(msg="inner"):
+                assert calls > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_sub"]
+    assert suite.get("tests") == "2"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    assert cases[0].find("failure") is None
+
+
+def _skipped_subtest_source(skip_when):
+    return f"""
+        import pytest
+
+        def test_transcript(request, subtests):
+            with subtests.test(check="language"):
+                if request.node.execution_count {skip_when}:
+                    pytest.skip("skip here")
+            with subtests.test(check="text"):
+                assert request.node.execution_count > 1
+        """
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+@pytest.mark.parametrize(
+    ("skip_when", "skipped_count"),
+    [
+        ("== 1", 0),
+        ("== 2", 1),
+        (">= 1", 1),
+    ],
+)
+def test_junitxml_rerun_skipped_subtest(testdir, skip_when, skipped_count):
+    testdir.makepyfile(_skipped_subtest_source(skip_when))
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_transcript"]
+    skipped = cases[0].findall("skipped")
+    assert len(skipped) == skipped_count
+    assert suite.get("skipped") == str(skipped_count)
+    assert suite.get("tests") == "3"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    assert cases[0].find("failure") is None
+    if skipped_count:
+        assert skipped[0].get("message") == "skip here"
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_junitxml_rerun_drops_xfailed_subtest(testdir):
+    testdir.makepyfile(
+        """
+        import pytest
+
+        def test_transcript(request, subtests):
+            with subtests.test(check="language"):
+                if request.node.execution_count == 1:
+                    pytest.xfail("xf first")
+            with subtests.test(check="text"):
+                assert request.node.execution_count > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_transcript"]
+    assert cases[0].findall("skipped") == []
+    assert suite.get("skipped") == "0"
+    assert suite.get("tests") == "3"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+
+
+@pytest.mark.skipif(
+    not has_subtests or not has_xdist,
+    reason="Requires pytest 9.0 or newer and xdist",
+)
+def test_junitxml_rerun_skipped_subtest_with_xdist(testdir):
+    testdir.makepyfile(_skipped_subtest_source("== 1"))
+    result = testdir.runpytest(
+        "-p",
+        "xdist",
+        "-n",
+        "2",
+        "--dist=each",
+        "--reruns",
+        "1",
+        "--junitxml=report.xml",
+    )
+    assert_outcomes(result, passed=2, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == 2
+    assert all(case.get("name") == "test_transcript" for case in cases)
+    assert all(case.findall("skipped") == [] for case in cases)
+    assert suite.get("skipped") == "0"
+    assert suite.get("tests") == "6"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
 
 
 def test_single_attempt_triggers_at_most_one_rerun(testdir):
