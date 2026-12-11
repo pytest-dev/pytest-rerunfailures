@@ -20,9 +20,6 @@ from _pytest.outcomes import Exit, fail
 from _pytest.runner import runtestprotocol
 from packaging.version import parse as parse_version
 
-if sys.version_info < (3, 11):
-    from exceptiongroup import BaseExceptionGroup
-
 failed_subtests_key: Any
 SubtestReport: Any
 _failed_subtests_key: Any = None

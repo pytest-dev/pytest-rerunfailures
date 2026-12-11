@@ -16,7 +16,7 @@ keywords = [
 ]
 license.text = "MPL-2.0"
 authors = [ { name = "Leah Klearman", email = "lklrmn@gmail.com" } ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Framework :: Pytest",
@@ -25,11 +25,11 @@ classifiers = [
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: Implementation :: PyPy",
   "Topic :: Software Development :: Quality Assurance",
@@ -41,7 +41,7 @@ dynamic = [
 ]
 dependencies = [
   "packaging>=17.1",
-  "pytest!=8.2.2,>=8.2",
+  "pytest>=8.3",
 ]
 urls = { Homepage = "https://github.com/pytest-dev/pytest-rerunfailures" }
 
@@ -61,7 +61,7 @@ release = [
 readme = { file = [ "HEADER.rst", "README.rst", "CHANGES.rst" ] }
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 fix = true
 format.preview = true
 lint.select = [
@@ -82,6 +82,9 @@ lint.pydocstyle.convention = "google"
 
 [tool.check-manifest]
 ignore = [ ".pre-commit-config.yaml" ]
+
+[tool.pyproject-fmt]
+max_supported_python = "3.15"
 
 [tool.towncrier]
 directory = "changes"
@@ -106,7 +109,7 @@ type = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 
