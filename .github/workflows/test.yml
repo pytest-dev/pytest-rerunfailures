@@ -20,7 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         python-version: [
-          "3.10",
           "3.11",
           "3.12",
           "3.13",
@@ -29,11 +28,11 @@ jobs:
           "pypy-3.11",
         ]
         pytest-version: [
-          "8.2.*",
           "8.3.*",
           "8.4.*",
           "9.0.*",
           "9.1.*",
+          "9.2.*",
           "main",
         ]
     steps:
@@ -77,7 +76,7 @@ jobs:
   xdist:
     # The xdist specific tests are skipped unless pytest-xdist is installed,
     # so run the test suite once with it on the newest Python and pytest.
-    name: xdist:py-3.14:pytest-9.1
+    name: xdist:py-3.15:pytest-9.2
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,13 +84,13 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           allow-prereleases: true
 
       - name: Install dependencies
         run: |
           python -m pip install -U pip
-          python -m pip install pytest==9.1.* pytest-xdist
+          python -m pip install pytest==9.2.* pytest-xdist
           python -m pip install -e .
 
       - name: Tests
@@ -102,7 +101,7 @@ jobs:
     # The plugin coordinates reruns between xdist workers over a socket server
     # with a thread per connection, so run the suite without the GIL to make
     # sure that shared state stays safe.
-    name: free-threading:py-3.14t:pytest-9.1
+    name: free-threading:py-3.15t:pytest-9.2
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -110,12 +109,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14t"
+          python-version: "3.15t"
 
       - name: Install dependencies
         run: |
           python -m pip install -U pip
-          python -m pip install pytest==9.1.* pytest-xdist
+          python -m pip install pytest==9.2.* pytest-xdist
           python -m pip install -e .
 
       - name: Verify the GIL stays disabled

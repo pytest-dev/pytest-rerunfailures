@@ -20,9 +20,6 @@ from _pytest.outcomes import Exit, fail
 from _pytest.runner import runtestprotocol
 from packaging.version import parse as parse_version
 
-if sys.version_info < (3, 11):
-    from exceptiongroup import BaseExceptionGroup
-
 failed_subtests_key: Any
 SubtestReport: Any
 _failed_subtests_key: Any = None
@@ -775,6 +772,12 @@ def pytest_configure(config):
         config.failures_db = StatusDB()  # no-op db
 
 
+def pytest_unconfigure(config):
+    failures_db = getattr(config, "failures_db", None)
+    if failures_db is not None:
+        failures_db.close()
+
+
 class XDistHooks:
     def pytest_sessionstart(self, session):
         self.session = session
@@ -917,6 +920,9 @@ class StatusDB:
     def _get(self, i: str, k: str) -> int:
         return 0
 
+    def close(self) -> None:
+        pass
+
 
 class SocketDB(StatusDB):
     def __init__(self):
@@ -1052,6 +1058,9 @@ class ClientStatusDB(SocketDB):
             self.sock.close()
             raise ConnectionError("StatusDB authentication failed")
 
+    def close(self) -> None:
+        self.sock.close()
+
     def _set(self, i: str, k: str, v: int):
         self._sock_send(self.sock, "|".join(("set", i, k, str(v))))
 
@@ -1129,7 +1138,7 @@ def _reruns_condition_matches_phase(item, phase):
     )
 
 
-def _teardown_suspended_finalizers(item, call, report):
+def _teardown_suspended_finalizers(item, excinfo, report):
     """Tear down the scopes held back for a re-run that will not happen.
 
     pytest_runtest_teardown takes the module, class and session finalizers off
@@ -1153,12 +1162,12 @@ def _teardown_suspended_finalizers(item, call, report):
             # A fixture that ends the session has to keep ending it.
             raise
         except BaseException as exc:
-            if call.excinfo is None:
+            if excinfo is None:
                 raise
             # Both errors come from the teardown of this item, so report them
             # together, the way pytest reports several failing finalizers.
             raise BaseExceptionGroup(
-                "errors during test teardown", [exc, call.excinfo.value]
+                "errors during test teardown", [exc, excinfo.value]
             ) from None
 
     teardown_call = pytest.CallInfo.from_call(
@@ -1170,6 +1179,20 @@ def _teardown_suspended_finalizers(item, call, report):
     # The report of the phase is already built, so the only way for the error
     # above to reach the terminal is a report that replaces it.
     return pytest.TestReport.from_item_and_call(item, teardown_call)
+
+
+def _finish_denied_teardown(item, report):
+    """Return the teardown report of an attempt whose re-run was denied.
+
+    Called when the loop reaches the teardown report, so the reports of the
+    earlier phases are logged before the held back scopes are torn down.
+    """
+    teardown_excinfos = item._rerun_condition_excinfos.get("teardown", ())
+    report = _teardown_suspended_finalizers(
+        item, teardown_excinfos[-1] if teardown_excinfos else None, report
+    )
+    report.rerun = item.execution_count - 1
+    return report
 
 
 def pytest_runtest_teardown(item, nextitem):
@@ -1265,7 +1288,7 @@ def pytest_runtest_makereport(item, call):
     if result.when == "teardown" and getattr(item, "_finalizers_suspended", False):
         condition = get_reruns_condition(item, _get_reruns_condition_failures(item))
         if item._terminal_errors["teardown"] or not condition:
-            result = _teardown_suspended_finalizers(item, call, result)
+            result = _teardown_suspended_finalizers(item, call.excinfo, result)
 
     return result
 
@@ -1305,11 +1328,19 @@ def pytest_runtest_protocol(item, nextitem):
 
         condition = get_reruns_condition(item, _get_reruns_condition_failures(item))
         rerun_triggered = False
-        for report in reports:  # 3 reports: setup, call, teardown
+        rerun_denied = False
+        # Failures held back for a rerun that another phase is expected to
+        # carry. They are logged after all if that rerun is denied.
+        deferred_reports = []
+        for report_index, report in enumerate(reports):  # setup, call, teardown
             report.rerun = item.execution_count - 1
-            if rerun_triggered:
-                if report.failed:
+            if rerun_triggered or rerun_denied:
+                if rerun_triggered and report.failed:
                     report.outcome = "rerun"
+                if rerun_denied and report.when == "teardown":
+                    report = reports[report_index] = _finish_denied_teardown(
+                        item, report
+                    )
                 item.ihook.pytest_runtest_logreport(report=report)
             elif (
                 condition
@@ -1322,6 +1353,7 @@ def pytest_runtest_protocol(item, nextitem):
                 # Another failed phase matched the condition and will carry
                 # this intermediate attempt's rerun report. Do not publish a
                 # nonmatching failure as a final result first.
+                deferred_reports.append(report)
                 continue
             elif _should_not_rerun(item, report, reruns, condition):
                 # no rerun needed or one already triggered, log normally
@@ -1332,7 +1364,17 @@ def pytest_runtest_protocol(item, nextitem):
                 if max_suite_reruns is not None:
                     if not db.try_increment_suite_reruns(max_suite_reruns):
                         # Suite-wide limit exhausted -- log as final failure.
-                        _restore_suspended_finalizers(item)
+                        rerun_denied = True
+                        for deferred_report in deferred_reports:
+                            item.ihook.pytest_runtest_logreport(report=deferred_report)
+                        deferred_reports.clear()
+                        # Another worker may have exhausted the cap after
+                        # teardown suspended this item's higher-scope fixtures.
+                        # Those are torn down with the teardown report.
+                        if report.when == "teardown":
+                            report = reports[report_index] = _finish_denied_teardown(
+                                item, report
+                            )
                         item.ihook.pytest_runtest_logreport(report=report)
                         continue
 
