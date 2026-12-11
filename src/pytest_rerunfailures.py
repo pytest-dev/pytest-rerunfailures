@@ -219,6 +219,8 @@ def _getini_number(config, name):
     try:
         return config.getini(name)
     except TypeError as error:
+        if HAS_PYTEST_INI_UNION_TYPES:
+            raise
         # Before pytest 9.2 the option is registered as a string, and a native
         # TOML number raises a TypeError, which must not be silently ignored.
         raise pytest.UsageError(
@@ -249,6 +251,16 @@ def check_options(config):
     if not config.getoption("collectonly") and reruns:
         if config.option.usepdb:  # a core option
             _warn_pdb_disables_reruns(config)
+
+    # The ini delay settings are otherwise read when the first test runs, where
+    # an invalid value surfaces as an INTERNALERROR under xdist. Read them here
+    # in the cases where tests without a flaky marker would use them.
+    if config.getoption("force_reruns") is not None or (
+        _get_global_reruns(config) is not None
+    ):
+        for name in ("reruns_delay", "reruns_delay_backoff_factor"):
+            if config.getoption(name) is None:
+                _getini_number(config, name)
 
     for name in ("only_rerun", "rerun_except"):
         for pattern in getattr(config.option, name) or config.getini(name):
