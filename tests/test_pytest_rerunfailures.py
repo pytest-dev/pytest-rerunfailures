@@ -629,6 +629,45 @@ def test_reruns_if_flaky_mark_is_called_with_positional_argument(testdir):
     assert_outcomes(result, passed=1, rerun=2)
 
 
+@pytest.fixture
+def pytest_timeout(monkeypatch):
+    pytest_timeout = pytest.importorskip("pytest_timeout")
+    # pytest-timeout disables itself for the rest of the process once pdb has
+    # been entered (e.g. by the in-process --pdb tests), so re-enable it.
+    monkeypatch.setattr(pytest_timeout, "SUPPRESS_TIMEOUT", False)
+
+
+@pytest.mark.usefixtures("pytest_timeout")
+def test_pytest_timeout_applies_to_each_rerun(testdir):
+    testdir.makepyfile(
+        """
+        import time
+
+        def test_slow():
+            time.sleep(5)
+        """
+    )
+    start = time.time()
+    result = testdir.runpytest("--reruns", "1", "--timeout", "1")
+    elapsed = time.time() - start
+    # Both attempts must be timed out (~2s), not just the first one.
+    assert elapsed < 4.5
+    assert_outcomes(result, passed=0, failed=1, rerun=1)
+
+
+@pytest.mark.usefixtures("pytest_timeout")
+def test_pytest_timeout_does_not_fire_during_rerun_delay(testdir):
+    testdir.makepyfile(
+        f"""
+        def test_fail():
+            {temporary_failure(1)}"""
+    )
+    # The per-attempt timer must be cancelled before the rerun delay,
+    # otherwise a delay longer than the timeout kills the next attempt.
+    result = testdir.runpytest("--reruns", "1", "--reruns-delay", "2", "--timeout", "1")
+    assert_outcomes(result, passed=1, rerun=1)
+
+
 def test_flaky_marker_with_zero_reruns_disables_rerun(testdir):
     testdir.makepyfile(
         f"""
