@@ -111,4 +111,3 @@ type = [
   { directory = "doc", name = "Documentation", showcontent = true },
   { directory = "misc", name = "Misc", showcontent = true },
 ]
-
