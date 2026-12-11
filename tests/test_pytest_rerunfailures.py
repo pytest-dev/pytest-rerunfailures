@@ -9,6 +9,7 @@ import pytest
 
 from pytest_rerunfailures import (
     HAS_PYTEST_HANDLECRASHITEM,
+    HAS_PYTEST_INI_UNION_TYPES,
     ServerStatusDB,
     SocketDB,
     StatusDB,
@@ -2863,6 +2864,116 @@ def test_ini_file_parameters_override(testdir):
 
     time.sleep.assert_called_with(5)
     assert_outcomes(result, passed=0, failed=1, rerun=4)
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 2), reason="Native TOML numbers need pytest 9.2+"
+)
+def test_native_toml_number_parameters(testdir, monkeypatch):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(
+        ".toml",
+        pytest="""
+        [pytest]
+        reruns = 2
+        reruns_delay = 3
+        reruns_delay_backoff_factor = 2.0
+        """,
+    )
+    sleep = mock.MagicMock()
+    monkeypatch.setattr(time, "sleep", sleep)
+    result = testdir.runpytest()
+
+    assert sleep.call_args_list == [mock.call(3), mock.call(6)]
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+def test_native_toml_string_parameters(testdir, monkeypatch):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(
+        ".toml",
+        pytest="""
+        [pytest]
+        reruns = "2"
+        reruns_delay = "3"
+        reruns_delay_backoff_factor = "2.0"
+        """,
+    )
+    sleep = mock.MagicMock()
+    monkeypatch.setattr(time, "sleep", sleep)
+    result = testdir.runpytest()
+
+    assert sleep.call_args_list == [mock.call(3), mock.call(6)]
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+
+@pytest.mark.skipif(
+    not (9, 0) <= pytest.version_tuple < (9, 2),
+    reason="pytest.toml needs pytest 9.0+, and 9.2+ accepts numbers",
+)
+@pytest.mark.parametrize(
+    "option", ["reruns", "reruns_delay", "reruns_delay_backoff_factor"]
+)
+def test_native_toml_number_parameters_before_pytest_9_2(testdir, option):
+    testdir.makepyfile("def test_foo(): assert False")
+    settings = {"reruns": '"1"', option: "2"}
+    config = "".join(f"{name} = {value}\n" for name, value in settings.items())
+    testdir.makefile(".toml", pytest=f"[pytest]\n{config}")
+    result = testdir.runpytest()
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([
+        f"*config option '{option}' expects a string, got int: 2*quote the value*"
+    ])
+    result.stdout.no_fnmatch_line("*test session starts*")
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+@pytest.mark.parametrize(
+    "xdist",
+    [
+        False,
+        pytest.param(True, marks=pytest.mark.skipif(not has_xdist, reason="xdist")),
+    ],
+)
+@pytest.mark.parametrize("option", ["reruns_delay", "reruns_delay_backoff_factor"])
+def test_native_toml_invalid_delay_parameters(testdir, option, xdist):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(".toml", pytest=f'[pytest]\nreruns = "1"\n{option} = true\n')
+    result = testdir.runpytest(*(["-p", "xdist", "-n", "1"] if xdist else []))
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([f"*config option '{option}' expects *bool: True*"])
+    if HAS_PYTEST_INI_UNION_TYPES:
+        assert "quote the value" not in result.stderr.str()
+    result.stdout.no_fnmatch_line("*test session starts*")
+    result.stdout.no_fnmatch_line("INTERNALERROR*")
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+@pytest.mark.parametrize(
+    ("config", "args", "marker"),
+    [
+        ('reruns = "1"\nreruns_delay = true', ["--reruns-delay", "0"], ""),
+        ('reruns = "1"\nreruns_delay = true', ["-o", "reruns_delay=0"], ""),
+        ("reruns = true", ["--reruns", "1"], ""),
+        ("reruns = true", ["--force-reruns", "1"], ""),
+        ("reruns_delay = true", [], "@pytest.mark.flaky(reruns=1)"),
+    ],
+)
+def test_native_toml_invalid_parameters_not_used(testdir, config, args, marker):
+    testdir.makepyfile(f"import pytest\n{marker}\ndef test_foo(): assert False")
+    testdir.makefile(".toml", pytest=f"[pytest]\n{config}\n")
+    result = testdir.runpytest(*args)
+
+    assert_outcomes(result, passed=0, failed=1, rerun=1)
 
 
 def test_run_session_teardown_once_after_reruns(testdir):
