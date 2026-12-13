@@ -1,0 +1,1 @@
+Avoid formatting exception messages when matching exception classes in ``only_rerun`` and ``rerun_except``, so an unprintable exception no longer aborts the test session.
