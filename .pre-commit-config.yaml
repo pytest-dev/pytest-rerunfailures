@@ -1,13 +1,13 @@
 ---
 repos:
     - repo: https://github.com/astral-sh/ruff-pre-commit
-      rev: v0.14.0
+      rev: f9351c924055bf6c7b4a4670237d3ce141e9f57c  # v0.14.0
       hooks:
         - id: ruff-format
         - id: ruff-check
           args: ["--exit-non-zero-on-fix"]
     - repo: https://github.com/pre-commit/pre-commit-hooks
-      rev: v6.0.0
+      rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
       hooks:
         - id: trailing-whitespace
         - id: end-of-file-fixer
@@ -15,20 +15,20 @@ repos:
         - id: debug-statements
           language_version: python3
     - repo: https://github.com/sphinx-contrib/sphinx-lint
-      rev: v1.0.0
+      rev: ff671d6a030a3141634793e6d1e8909ab6091830  # v1.0.0
       hooks:
         - id: sphinx-lint
           args: [--enable=default-role]
     - repo: https://github.com/tox-dev/pyproject-fmt
-      rev: v2.30.6
+      rev: 3c6e76e10abcae02303212289efed3413350769c  # v2.30.6
       hooks:
         - id: pyproject-fmt
           additional_dependencies: [ tox ]
     - repo: https://github.com/abravalheri/validate-pyproject
-      rev: v0.27
+      rev: 82d21874c3242e4dc27bb47641c996902ef64eef  # v0.27
       hooks:
         - id: validate-pyproject
     - repo: https://github.com/crate-ci/typos
-      rev: v1.53.0
+      rev: 530a344fe896d73d3051f14d9985d10463c95fba  # v1.53.0
       hooks:
         - id: typos
