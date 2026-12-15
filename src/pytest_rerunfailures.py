@@ -1222,7 +1222,7 @@ def pytest_runtest_teardown(item, nextitem):
         return
 
     # Only remove non-function level actions from the stack if the test is to be re-run
-    # Exceeding re-run limits, being free of failue statuses, encountering
+    # Exceeding re-run limits, being free of failure statuses, encountering
     # allowable exceptions indicate that the test may need to be re-run. The
     # final condition decision is made after teardown, when every failed phase
     # is known. A failure can also be carried by failed subtests alone, which

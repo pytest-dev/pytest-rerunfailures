@@ -84,6 +84,11 @@ ignore = [ ".pre-commit-config.yaml" ]
 [tool.pyproject-fmt]
 max_supported_python = "3.15"
 
+[tool.typos]
+files.extend-exclude = [
+  "CHANGES.rst" # generated file
+]
+
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true
