@@ -1,0 +1,1 @@
+Pin the pre-commit hooks in ``.pre-commit-config.yaml`` to commit hashes instead of tag names.
