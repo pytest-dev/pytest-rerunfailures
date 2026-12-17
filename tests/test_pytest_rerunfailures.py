@@ -1656,7 +1656,12 @@ def test_only_rerun_matches_implicit_context(testdir):
 @pytest.mark.parametrize(
     "filter_kwarg", ["only_rerun=RuntimeError", "rerun_except=ValueError"]
 )
-def test_exception_class_filter_does_not_format_message(testdir, filter_kwarg):
+@pytest.mark.parametrize(
+    "raise_stmt", ["raise RemoteError()", "raise LookupError() from RemoteError()"]
+)
+def test_exception_class_filter_does_not_format_message(
+    testdir, filter_kwarg, raise_stmt
+):
     testdir.makepyfile(
         f"""
         import pytest
@@ -1668,7 +1673,7 @@ def test_exception_class_filter_does_not_format_message(testdir, filter_kwarg):
         @pytest.mark.flaky(reruns=1, {filter_kwarg})
         def test_retry(request):
             if request.node.execution_count == 1:
-                raise RemoteError()
+                {raise_stmt}
         """
     )
     result = testdir.runpytest()
