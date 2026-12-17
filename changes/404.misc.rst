@@ -1,0 +1,1 @@
+Pin pre-commit hook revisions to commit hashes.
