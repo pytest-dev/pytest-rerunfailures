@@ -1905,6 +1905,33 @@ def test_only_rerun_matches_implicit_context(testdir):
     assert_outcomes(result, passed=0, failed=1, rerun=1)
 
 
+@pytest.mark.parametrize(
+    "filter_kwarg", ["only_rerun=RuntimeError", "rerun_except=ValueError"]
+)
+@pytest.mark.parametrize(
+    "raise_stmt", ["raise RemoteError()", "raise LookupError() from RemoteError()"]
+)
+def test_exception_class_filter_does_not_format_message(
+    testdir, filter_kwarg, raise_stmt
+):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        class RemoteError(RuntimeError):
+            def __str__(self):
+                raise ValueError("message unavailable")
+
+        @pytest.mark.flaky(reruns=1, {filter_kwarg})
+        def test_retry(request):
+            if request.node.execution_count == 1:
+                {raise_stmt}
+        """
+    )
+    result = testdir.runpytest()
+    assert_outcomes(result, passed=1, rerun=1)
+
+
 def test_only_rerun_exception_class_matches_wrapped_cause(testdir):
     testdir.makepyfile(
         """

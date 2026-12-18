@@ -729,13 +729,16 @@ def _try_match_error(rerun_errors, excinfo, *, follow_context=True):
     if not excinfo:
         return False
     for exc in _iter_exception_chain(excinfo.value, follow_context=follow_context):
-        err = f"{type(exc).__name__}: {exc}"
+        err = None
         for rerun_error in rerun_errors:
             if isinstance(rerun_error, type) and issubclass(rerun_error, BaseException):
                 if isinstance(exc, rerun_error):
                     return True
-            elif re.search(rerun_error, err):
-                return True
+            else:
+                if err is None:
+                    err = f"{type(exc).__name__}: {exc}"
+                if re.search(rerun_error, err):
+                    return True
     return False
 
 
