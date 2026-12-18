@@ -16,12 +16,14 @@ from itertools import chain
 from typing import Any
 
 import pytest
+
+# LogXML is private: xml_key, stats, and replacing finalize on the instance.
+# pytest < 9.1 counts a passing call plus a teardown error as two tests
+# (pytest-dev/pytest#3850).
+from _pytest.junitxml import xml_key
 from _pytest.outcomes import Exit, fail
 from _pytest.runner import runtestprotocol
 from packaging.version import parse as parse_version
-
-if sys.version_info < (3, 11):
-    from exceptiongroup import BaseExceptionGroup
 
 failed_subtests_key: Any
 SubtestReport: Any
@@ -45,6 +47,11 @@ except ImportError:
 
 failed_subtests_key = _failed_subtests_key
 SubtestReport = _SubtestReport
+
+# pytest 9.2 accepts a union of types for an ini option. A native TOML config
+# (``pytest.toml`` or ``[tool.pytest]``) can then give numbers, while ini files
+# and ``-o`` overrides still give strings.
+HAS_PYTEST_INI_UNION_TYPES = pytest.version_tuple >= (9, 2)
 
 try:
     from xdist.newhooks import pytest_handlecrashitem
@@ -188,13 +195,17 @@ def pytest_addoption(parser):
         "Once this limit is reached, no further reruns will occur.",
     )
 
-    arg_type = "string"
-    parser.addini("reruns", RERUNS_DESC, type=arg_type)
-    parser.addini("reruns_delay", RERUNS_DELAY_DESC, type=arg_type)
+    if HAS_PYTEST_INI_UNION_TYPES:
+        int_type = {"type": str | int, "default": ""}
+        float_type = {"type": str | float, "default": ""}
+    else:
+        int_type = float_type = {"type": "string"}
+    parser.addini("reruns", RERUNS_DESC, **int_type)
+    parser.addini("reruns_delay", RERUNS_DELAY_DESC, **float_type)
     parser.addini(
         "reruns_delay_backoff_factor",
         RERUNS_DELAY_BACKOFF_FACTOR_DESC,
-        type=arg_type,
+        **float_type,
     )
     parser.addini(
         "only_rerun",
@@ -208,13 +219,28 @@ def pytest_addoption(parser):
     )
 
 
+def _getini_number(config, name):
+    """Return the value of a numeric ini option, as a string or a number."""
+    try:
+        return config.getini(name)
+    except TypeError as error:
+        if HAS_PYTEST_INI_UNION_TYPES:
+            raise
+        # Before pytest 9.2 the option is registered as a string, and a native
+        # TOML number raises a TypeError, which must not be silently ignored.
+        raise pytest.UsageError(
+            f"{error} (quote the value, or use pytest 9.2 or newer to write a number)"
+        ) from error
+
+
 def _get_global_reruns(config):
     reruns = config.getoption("reruns")
     if reruns is not None:
         return reruns
 
+    value = _getini_number(config, "reruns")
     with suppress(TypeError, ValueError):
-        reruns = int(config.getini("reruns"))
+        reruns = int(value)
     return reruns
 
 
@@ -230,6 +256,16 @@ def check_options(config):
     if not config.getoption("collectonly") and reruns:
         if config.option.usepdb:  # a core option
             _warn_pdb_disables_reruns(config)
+
+    # The ini delay settings are otherwise read when the first test runs, where
+    # an invalid value surfaces as an INTERNALERROR under xdist. Read them here
+    # in the cases where tests without a flaky marker would use them.
+    if config.getoption("force_reruns") is not None or (
+        _get_global_reruns(config) is not None
+    ):
+        for name in ("reruns_delay", "reruns_delay_backoff_factor"):
+            if config.getoption(name) is None:
+                _getini_number(config, name)
 
     for name in ("only_rerun", "rerun_except"):
         for pattern in getattr(config.option, name) or config.getini(name):
@@ -330,8 +366,9 @@ def get_reruns_delay(item):
     else:
         delay = item.session.config.getoption("reruns_delay")
         if delay is None:
+            value = _getini_number(item.session.config, "reruns_delay")
             try:
-                delay = float(item.session.config.getini("reruns_delay"))
+                delay = float(value)
             except (TypeError, ValueError):
                 delay = 0
 
@@ -358,10 +395,9 @@ def get_reruns_delay_backoff_factor(item):
     else:
         factor = item.session.config.getoption("reruns_delay_backoff_factor")
         if factor is None:
+            value = _getini_number(item.session.config, "reruns_delay_backoff_factor")
             try:
-                factor = float(
-                    item.session.config.getini("reruns_delay_backoff_factor")
-                )
+                factor = float(value)
             except (TypeError, ValueError):
                 factor = 1.0
 
@@ -693,13 +729,16 @@ def _try_match_error(rerun_errors, excinfo, *, follow_context=True):
     if not excinfo:
         return False
     for exc in _iter_exception_chain(excinfo.value, follow_context=follow_context):
-        err = f"{type(exc).__name__}: {exc}"
+        err = None
         for rerun_error in rerun_errors:
             if isinstance(rerun_error, type) and issubclass(rerun_error, BaseException):
                 if isinstance(exc, rerun_error):
                     return True
-            elif re.search(rerun_error, err):
-                return True
+            else:
+                if err is None:
+                    err = f"{type(exc).__name__}: {exc}"
+                if re.search(rerun_error, err):
+                    return True
     return False
 
 
@@ -773,6 +812,14 @@ def pytest_configure(config):
             )
     else:
         config.failures_db = StatusDB()  # no-op db
+
+    config.pluginmanager.register(_JUnitXmlRerunHooks(config))
+
+
+def pytest_unconfigure(config):
+    failures_db = getattr(config, "failures_db", None)
+    if failures_db is not None:
+        failures_db.close()
 
 
 class XDistHooks:
@@ -920,6 +967,9 @@ class StatusDB:
     def _get(self, i: str, k: str) -> int:
         return 0
 
+    def close(self) -> None:
+        pass
+
 
 class SocketDB(StatusDB):
     def __init__(self):
@@ -1055,6 +1105,9 @@ class ClientStatusDB(SocketDB):
             self.sock.close()
             raise ConnectionError("StatusDB authentication failed")
 
+    def close(self) -> None:
+        self.sock.close()
+
     def _set(self, i: str, k: str, v: int):
         self._sock_send(self.sock, "|".join(("set", i, k, str(v))))
 
@@ -1082,6 +1135,128 @@ class ClientStatusDB(SocketDB):
     def get_suite_reruns(self) -> int:
         """Return the current suite-wide rerun count."""
         return self._get("__suite__", "r")
+
+
+def _junitxml_case_key(report):
+    return (
+        report.nodeid,
+        getattr(report, "worker_id", None),
+        getattr(report, "item_index", None),
+        getattr(report, "node", None),
+    )
+
+
+def _open_junit_reporter(xml, report):
+    workernode = getattr(report, "node", None)
+    node_ids = [report.nodeid]
+    report_id = getattr(report, "id", None)
+    if report_id is not None:
+        node_ids.insert(0, report_id)
+    for node_id in node_ids:
+        reporter = xml.node_reporters.get((node_id, workernode))
+        if reporter is not None:
+            return reporter
+    return None
+
+
+def _drop_last_nodes(nodes, tag, count):
+    if count <= 0:
+        return
+    kept = []
+    for node in reversed(nodes):
+        if count and node.tag == tag:
+            count -= 1
+            continue
+        kept.append(node)
+    nodes[:] = list(reversed(kept))
+
+
+class _JUnitXmlRerunHooks:
+    """Stop a rerun attempt's teardown from closing the junit testcase."""
+
+    def __init__(self, config):
+        self.config = config
+        self._passed_calls = {}
+        self._reran = set()
+        self._subtest_passes = {}
+        self._subtest_failures = {}
+        self._subtest_skips = {}
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_logreport(self, report):
+        xml = self.config.stash.get(xml_key, None)
+        key = _junitxml_case_key(report)
+        is_subtest = SubtestReport is not None and isinstance(report, SubtestReport)
+        if xml is not None and is_subtest:
+            if report.failed:
+                self._subtest_failures[key] = self._subtest_failures.get(key, 0) + 1
+            elif report.passed:
+                self._subtest_passes[key] = self._subtest_passes.get(key, 0) + 1
+            elif report.skipped:
+                self._subtest_skips[key] = self._subtest_skips.get(key, 0) + 1
+        elif xml is not None and report.when == "call" and report.passed:
+            self._passed_calls[key] = self._passed_calls.get(key, 0) + 1
+
+        passed_calls = 0
+        subtest_passes = 0
+        subtest_failures = 0
+        subtest_skips = 0
+        if xml is not None and report.when == "teardown":
+            passed_calls = self._passed_calls.pop(key, 0)
+            subtest_passes = self._subtest_passes.pop(key, 0)
+            subtest_failures = self._subtest_failures.pop(key, 0)
+            subtest_skips = self._subtest_skips.pop(key, 0)
+
+        rerun_teardown = bool(getattr(report, "rerun_teardown", False))
+        if rerun_teardown:
+            self._reran.add(key)
+
+        # A rerun's own passing call is not a finished test. Before pytest 9.1
+        # the final pass plus a teardown error is counted twice as well
+        # (pytest-dev/pytest#3850); 9.1 subtracts that pair itself.
+        if xml is not None and report.when == "teardown" and rerun_teardown:
+            xml.stats["passed"] -= passed_calls + subtest_passes
+        elif (
+            xml is not None
+            and passed_calls
+            and report.when == "teardown"
+            and report.failed
+            and key in self._reran
+            and pytest.version_tuple < (9, 1)
+        ):
+            xml.stats["passed"] -= passed_calls
+
+        if report.when == "teardown" and not rerun_teardown:
+            self._reran.discard(key)
+
+        if xml is None or report.when != "teardown" or not rerun_teardown:
+            result = yield
+            return result
+
+        reporter = _open_junit_reporter(xml, report)
+        kept_nodes = len(reporter.nodes) if reporter is not None else None
+        original = xml.finalize
+
+        def keep_testcase_open(rerun_report):
+            if not getattr(rerun_report, "rerun_teardown", False):
+                original(rerun_report)
+
+        xml.finalize = keep_testcase_open
+        try:
+            result = yield
+        finally:
+            del xml.finalize
+            if reporter is not None and kept_nodes is not None:
+                del reporter.nodes[kept_nodes:]
+            if subtest_failures:
+                xml.stats["failure"] -= subtest_failures
+                if reporter is not None:
+                    _drop_last_nodes(reporter.nodes, "failure", subtest_failures)
+            if subtest_skips:
+                xml.stats["skipped"] -= subtest_skips
+                if reporter is not None:
+                    _drop_last_nodes(reporter.nodes, "skipped", subtest_skips)
+        return result
 
 
 suspended_finalizers: dict[Any, Any] = {}
@@ -1132,7 +1307,7 @@ def _reruns_condition_matches_phase(item, phase):
     )
 
 
-def _teardown_suspended_finalizers(item, call, report):
+def _teardown_suspended_finalizers(item, excinfo, report):
     """Tear down the scopes held back for a re-run that will not happen.
 
     pytest_runtest_teardown takes the module, class and session finalizers off
@@ -1156,12 +1331,12 @@ def _teardown_suspended_finalizers(item, call, report):
             # A fixture that ends the session has to keep ending it.
             raise
         except BaseException as exc:
-            if call.excinfo is None:
+            if excinfo is None:
                 raise
             # Both errors come from the teardown of this item, so report them
             # together, the way pytest reports several failing finalizers.
             raise BaseExceptionGroup(
-                "errors during test teardown", [exc, call.excinfo.value]
+                "errors during test teardown", [exc, excinfo.value]
             ) from None
 
     teardown_call = pytest.CallInfo.from_call(
@@ -1173,6 +1348,20 @@ def _teardown_suspended_finalizers(item, call, report):
     # The report of the phase is already built, so the only way for the error
     # above to reach the terminal is a report that replaces it.
     return pytest.TestReport.from_item_and_call(item, teardown_call)
+
+
+def _finish_denied_teardown(item, report):
+    """Return the teardown report of an attempt whose re-run was denied.
+
+    Called when the loop reaches the teardown report, so the reports of the
+    earlier phases are logged before the held back scopes are torn down.
+    """
+    teardown_excinfos = item._rerun_condition_excinfos.get("teardown", ())
+    report = _teardown_suspended_finalizers(
+        item, teardown_excinfos[-1] if teardown_excinfos else None, report
+    )
+    report.rerun = item.execution_count - 1
+    return report
 
 
 def pytest_runtest_teardown(item, nextitem):
@@ -1202,7 +1391,7 @@ def pytest_runtest_teardown(item, nextitem):
         return
 
     # Only remove non-function level actions from the stack if the test is to be re-run
-    # Exceeding re-run limits, being free of failue statuses, encountering
+    # Exceeding re-run limits, being free of failure statuses, encountering
     # allowable exceptions indicate that the test may need to be re-run. The
     # final condition decision is made after teardown, when every failed phase
     # is known. A failure can also be carried by failed subtests alone, which
@@ -1268,7 +1457,7 @@ def pytest_runtest_makereport(item, call):
     if result.when == "teardown" and getattr(item, "_finalizers_suspended", False):
         condition = get_reruns_condition(item, _get_reruns_condition_failures(item))
         if item._terminal_errors["teardown"] or not condition:
-            result = _teardown_suspended_finalizers(item, call, result)
+            result = _teardown_suspended_finalizers(item, call.excinfo, result)
 
     return result
 
@@ -1303,16 +1492,32 @@ def pytest_runtest_protocol(item, nextitem):
     need_to_run = True
     while need_to_run:
         item.execution_count += 1
+        # Captured output is stored on the item and would otherwise pile up
+        # across attempts in the junit testcase.
+        sections = getattr(item, "_report_sections", None)
+        if sections is not None:
+            sections.clear()
         item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
         reports = runtestprotocol(item, nextitem=nextitem, log=False)
 
         condition = get_reruns_condition(item, _get_reruns_condition_failures(item))
         rerun_triggered = False
-        for report in reports:  # 3 reports: setup, call, teardown
+        rerun_denied = False
+        # Failures held back for a rerun that another phase is expected to
+        # carry. They are logged after all if that rerun is denied.
+        deferred_reports = []
+        for report_index, report in enumerate(reports):  # setup, call, teardown
             report.rerun = item.execution_count - 1
-            if rerun_triggered:
-                if report.failed:
+            if rerun_triggered or rerun_denied:
+                if rerun_triggered and report.failed:
                     report.outcome = "rerun"
+                if rerun_triggered and report.when == "teardown":
+                    # LogXML finalizes on teardown; this attempt is not done.
+                    report.rerun_teardown = True
+                if rerun_denied and report.when == "teardown":
+                    report = reports[report_index] = _finish_denied_teardown(
+                        item, report
+                    )
                 item.ihook.pytest_runtest_logreport(report=report)
             elif (
                 condition
@@ -1325,6 +1530,7 @@ def pytest_runtest_protocol(item, nextitem):
                 # Another failed phase matched the condition and will carry
                 # this intermediate attempt's rerun report. Do not publish a
                 # nonmatching failure as a final result first.
+                deferred_reports.append(report)
                 continue
             elif _should_not_rerun(item, report, reruns, condition):
                 # no rerun needed or one already triggered, log normally
@@ -1335,12 +1541,24 @@ def pytest_runtest_protocol(item, nextitem):
                 if max_suite_reruns is not None:
                     if not db.try_increment_suite_reruns(max_suite_reruns):
                         # Suite-wide limit exhausted -- log as final failure.
-                        _restore_suspended_finalizers(item)
+                        rerun_denied = True
+                        for deferred_report in deferred_reports:
+                            item.ihook.pytest_runtest_logreport(report=deferred_report)
+                        deferred_reports.clear()
+                        # Another worker may have exhausted the cap after
+                        # teardown suspended this item's higher-scope fixtures.
+                        # Those are torn down with the teardown report.
+                        if report.when == "teardown":
+                            report = reports[report_index] = _finish_denied_teardown(
+                                item, report
+                            )
                         item.ihook.pytest_runtest_logreport(report=report)
                         continue
 
                 report.outcome = "rerun"
                 time.sleep(delay * delay_backoff_factor ** (item.execution_count - 1))
+                if report.when == "teardown":
+                    report.rerun_teardown = True
 
                 if not parallel or works_with_current_xdist():
                     # will rerun test, log intermediate result

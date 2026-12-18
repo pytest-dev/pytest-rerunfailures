@@ -1,6 +1,7 @@
 import random
 import re
 import time
+import xml.etree.ElementTree as ET
 from textwrap import indent
 from types import SimpleNamespace
 from unittest import mock
@@ -9,6 +10,7 @@ import pytest
 
 from pytest_rerunfailures import (
     HAS_PYTEST_HANDLECRASHITEM,
+    HAS_PYTEST_INI_UNION_TYPES,
     ServerStatusDB,
     SocketDB,
     StatusDB,
@@ -68,6 +70,12 @@ def check_outcome_field(outcomes, field_name, expected_value):
         f"outcomes.{field_name} has unexpected value. "
         f"Expected '{expected_value}' but got '{field_value}'"
     )
+
+
+def junitxml_suite(testdir, name="report.xml"):
+    root = ET.parse(str(testdir.tmpdir.join(name))).getroot()  # noqa: S314
+    suite = root.find("testsuite")
+    return suite, suite.findall("testcase")
 
 
 def assert_outcomes(
@@ -614,6 +622,18 @@ def test_xdist_configure_node_passes_statusdb_connection_details():
         "sock_port": 12345,
         "statusdb_token": mock.sentinel.statusdb_token,
     }
+
+
+@pytest.mark.skipif(not has_xdist, reason="requires xdist with crashitem")
+def test_xdist_workers_close_statusdb_connection(testdir, monkeypatch):
+    testdir.makepyfile("def test_pass(): pass")
+    # The workers report unclosed sockets when they exit
+    monkeypatch.setenv("PYTHONWARNINGS", "default::ResourceWarning")
+    # --reruns makes this fail if the plugin isn't loaded in the subprocess
+    result = testdir.runpytest_subprocess("-p", "xdist", "-n", "2", "--reruns", "1")
+    assert_outcomes(result, passed=1)
+    assert "unclosed <socket" not in result.stdout.str()
+    assert "unclosed <socket" not in result.stderr.str()
 
 
 def test_rerun_passes_after_temporary_test_failure_with_flaky_mark(testdir):
@@ -1363,6 +1383,250 @@ def test_rerun_report_includes_teardown_from_each_attempt(testdir):
     assert expected_reports in result.stdout.str()
 
 
+def test_junitxml_rerun_does_not_add_a_testcase(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_solid():
+            assert True
+
+        def test_flaky():
+            global calls
+            calls += 1
+            assert calls > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=2, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    names = [case.get("name") for case in cases]
+    assert names.count("test_flaky") == 1
+    assert names.count("test_solid") == 1
+    assert len(cases) == int(suite.get("tests")) == 2
+    assert suite.get("failures") == "0"
+    assert all(
+        case.find("failure") is None and case.find("error") is None for case in cases
+    )
+
+
+def test_junitxml_failed_reruns_stay_one_testcase(testdir):
+    testdir.makepyfile("def test_fails(): assert False")
+    result = testdir.runpytest("--reruns", "2", "--junitxml=report.xml")
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "1"
+    assert suite.get("errors") == "0"
+    assert len(cases[0].findall("failure")) == 1
+    assert cases[0].find("error") is None
+
+
+@pytest.mark.skipif(not has_xdist, reason="requires xdist")
+def test_junitxml_rerun_does_not_add_a_testcase_with_xdist(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_flaky():
+            global calls
+            calls += 1
+            assert calls > 1
+        """
+    )
+    result = testdir.runpytest(
+        "-p", "xdist", "-n", "1", "--reruns", "1", "--junitxml=report.xml"
+    )
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_flaky"]
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "0"
+    assert cases[0].find("failure") is None
+
+
+def test_junitxml_teardown_rerun_stays_one_testcase(testdir):
+    testdir.makepyfile(
+        """
+        import pytest
+
+        @pytest.fixture(autouse=True)
+        def fixture():
+            yield
+            assert False
+
+        def test_example():
+            pass
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=2, error=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_example"]
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("errors") == "1"
+    assert suite.get("failures") == "0"
+    assert len(cases[0].findall("error")) == 1
+    assert cases[0].find("failure") is None
+
+
+def test_junitxml_rerun_keeps_final_attempt_output(testdir):
+    testdir.makepyfile(
+        """
+        def test_flaky(request):
+            print(f"out {request.node.execution_count}")
+            import sys
+            sys.stderr.write(f"err {request.node.execution_count}\\n")
+            assert request.node.execution_count == 3
+        """
+    )
+    result = testdir.runpytest(
+        "--reruns",
+        "2",
+        "-o",
+        "junit_logging=all",
+        "--junitxml=report.xml",
+    )
+    assert_outcomes(result, passed=1, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    outs = cases[0].findall("system-out")
+    errs = cases[0].findall("system-err")
+    assert len(outs) == 1
+    assert len(errs) == 1
+    assert "out 3" in outs[0].text
+    assert "out 1" not in outs[0].text
+    assert "out 2" not in outs[0].text
+    assert "err 3" in errs[0].text
+    assert "err 1" not in errs[0].text
+    assert "err 2" not in errs[0].text
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_junitxml_rerun_drops_failed_subtest(testdir):
+    testdir.makepyfile(
+        """
+        calls = 0
+
+        def test_sub(subtests):
+            global calls
+            calls += 1
+            with subtests.test(msg="inner"):
+                assert calls > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_sub"]
+    assert suite.get("tests") == "2"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    assert cases[0].find("failure") is None
+
+
+def _skipped_subtest_source(skip_when):
+    return f"""
+        import pytest
+
+        def test_transcript(request, subtests):
+            with subtests.test(check="language"):
+                if request.node.execution_count {skip_when}:
+                    pytest.skip("skip here")
+            with subtests.test(check="text"):
+                assert request.node.execution_count > 1
+        """
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+@pytest.mark.parametrize(
+    ("skip_when", "skipped_count"),
+    [
+        ("== 1", 0),
+        ("== 2", 1),
+        (">= 1", 1),
+    ],
+)
+def test_junitxml_rerun_skipped_subtest(testdir, skip_when, skipped_count):
+    testdir.makepyfile(_skipped_subtest_source(skip_when))
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_transcript"]
+    skipped = cases[0].findall("skipped")
+    assert len(skipped) == skipped_count
+    assert suite.get("skipped") == str(skipped_count)
+    assert suite.get("tests") == "3"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+    assert cases[0].find("failure") is None
+    if skipped_count:
+        assert skipped[0].get("message") == "skip here"
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_junitxml_rerun_drops_xfailed_subtest(testdir):
+    testdir.makepyfile(
+        """
+        import pytest
+
+        def test_transcript(request, subtests):
+            with subtests.test(check="language"):
+                if request.node.execution_count == 1:
+                    pytest.xfail("xf first")
+            with subtests.test(check="text"):
+                assert request.node.execution_count > 1
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    assert_outcomes(result, passed=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert [case.get("name") for case in cases] == ["test_transcript"]
+    assert cases[0].findall("skipped") == []
+    assert suite.get("skipped") == "0"
+    assert suite.get("tests") == "3"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+
+
+@pytest.mark.skipif(
+    not has_subtests or not has_xdist,
+    reason="Requires pytest 9.0 or newer and xdist",
+)
+def test_junitxml_rerun_skipped_subtest_with_xdist(testdir):
+    testdir.makepyfile(_skipped_subtest_source("== 1"))
+    result = testdir.runpytest(
+        "-p",
+        "xdist",
+        "-n",
+        "2",
+        "--dist=each",
+        "--reruns",
+        "1",
+        "--junitxml=report.xml",
+    )
+    assert_outcomes(result, passed=2, rerun=2)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == 2
+    assert all(case.get("name") == "test_transcript" for case in cases)
+    assert all(case.findall("skipped") == [] for case in cases)
+    assert suite.get("skipped") == "0"
+    assert suite.get("tests") == "6"
+    assert suite.get("failures") == "0"
+    assert suite.get("errors") == "0"
+
+
 def test_single_attempt_triggers_at_most_one_rerun(testdir):
     testdir.makepyfile("def test_fail(failing_teardown): assert False")
     testdir.makeconftest(
@@ -1674,6 +1938,33 @@ def test_only_rerun_matches_implicit_context(testdir):
     )
     result = testdir.runpytest("--reruns", "1", "--only-rerun", "MemoryError")
     assert_outcomes(result, passed=0, failed=1, rerun=1)
+
+
+@pytest.mark.parametrize(
+    "filter_kwarg", ["only_rerun=RuntimeError", "rerun_except=ValueError"]
+)
+@pytest.mark.parametrize(
+    "raise_stmt", ["raise RemoteError()", "raise LookupError() from RemoteError()"]
+)
+def test_exception_class_filter_does_not_format_message(
+    testdir, filter_kwarg, raise_stmt
+):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        class RemoteError(RuntimeError):
+            def __str__(self):
+                raise ValueError("message unavailable")
+
+        @pytest.mark.flaky(reruns=1, {filter_kwarg})
+        def test_retry(request):
+            if request.node.execution_count == 1:
+                {raise_stmt}
+        """
+    )
+    result = testdir.runpytest()
+    assert_outcomes(result, passed=1, rerun=1)
 
 
 def test_only_rerun_exception_class_matches_wrapped_cause(testdir):
@@ -2888,6 +3179,116 @@ def test_ini_file_parameters_override(testdir):
     assert_outcomes(result, passed=0, failed=1, rerun=4)
 
 
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 2), reason="Native TOML numbers need pytest 9.2+"
+)
+def test_native_toml_number_parameters(testdir, monkeypatch):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(
+        ".toml",
+        pytest="""
+        [pytest]
+        reruns = 2
+        reruns_delay = 3
+        reruns_delay_backoff_factor = 2.0
+        """,
+    )
+    sleep = mock.MagicMock()
+    monkeypatch.setattr(time, "sleep", sleep)
+    result = testdir.runpytest()
+
+    assert sleep.call_args_list == [mock.call(3), mock.call(6)]
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+def test_native_toml_string_parameters(testdir, monkeypatch):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(
+        ".toml",
+        pytest="""
+        [pytest]
+        reruns = "2"
+        reruns_delay = "3"
+        reruns_delay_backoff_factor = "2.0"
+        """,
+    )
+    sleep = mock.MagicMock()
+    monkeypatch.setattr(time, "sleep", sleep)
+    result = testdir.runpytest()
+
+    assert sleep.call_args_list == [mock.call(3), mock.call(6)]
+    assert_outcomes(result, passed=0, failed=1, rerun=2)
+
+
+@pytest.mark.skipif(
+    not (9, 0) <= pytest.version_tuple < (9, 2),
+    reason="pytest.toml needs pytest 9.0+, and 9.2+ accepts numbers",
+)
+@pytest.mark.parametrize(
+    "option", ["reruns", "reruns_delay", "reruns_delay_backoff_factor"]
+)
+def test_native_toml_number_parameters_before_pytest_9_2(testdir, option):
+    testdir.makepyfile("def test_foo(): assert False")
+    settings = {"reruns": '"1"', option: "2"}
+    config = "".join(f"{name} = {value}\n" for name, value in settings.items())
+    testdir.makefile(".toml", pytest=f"[pytest]\n{config}")
+    result = testdir.runpytest()
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([
+        f"*config option '{option}' expects a string, got int: 2*quote the value*"
+    ])
+    result.stdout.no_fnmatch_line("*test session starts*")
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+@pytest.mark.parametrize(
+    "xdist",
+    [
+        False,
+        pytest.param(True, marks=pytest.mark.skipif(not has_xdist, reason="xdist")),
+    ],
+)
+@pytest.mark.parametrize("option", ["reruns_delay", "reruns_delay_backoff_factor"])
+def test_native_toml_invalid_delay_parameters(testdir, option, xdist):
+    testdir.makepyfile("def test_foo(): assert False")
+    testdir.makefile(".toml", pytest=f'[pytest]\nreruns = "1"\n{option} = true\n')
+    result = testdir.runpytest(*(["-p", "xdist", "-n", "1"] if xdist else []))
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([f"*config option '{option}' expects *bool: True*"])
+    if HAS_PYTEST_INI_UNION_TYPES:
+        assert "quote the value" not in result.stderr.str()
+    result.stdout.no_fnmatch_line("*test session starts*")
+    result.stdout.no_fnmatch_line("INTERNALERROR*")
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+@pytest.mark.parametrize(
+    ("config", "args", "marker"),
+    [
+        ('reruns = "1"\nreruns_delay = true', ["--reruns-delay", "0"], ""),
+        ('reruns = "1"\nreruns_delay = true', ["-o", "reruns_delay=0"], ""),
+        ("reruns = true", ["--reruns", "1"], ""),
+        ("reruns = true", ["--force-reruns", "1"], ""),
+        ("reruns_delay = true", [], "@pytest.mark.flaky(reruns=1)"),
+    ],
+)
+def test_native_toml_invalid_parameters_not_used(testdir, config, args, marker):
+    testdir.makepyfile(f"import pytest\n{marker}\ndef test_foo(): assert False")
+    testdir.makefile(".toml", pytest=f"[pytest]\n{config}\n")
+    result = testdir.runpytest(*args)
+
+    assert_outcomes(result, passed=0, failed=1, rerun=1)
+
+
 def test_run_session_teardown_once_after_reruns(testdir):
     testdir.makepyfile(
         """
@@ -3907,6 +4308,136 @@ def test_max_suite_reruns_rejects_negative_without_reruns(testdir):
     collect_result = testdir.runpytest("--collect-only", "--max-suite-reruns", "-1")
     assert collect_result.ret == pytest.ExitCode.USAGE_ERROR
     collect_result.stderr.fnmatch_lines("*--max-suite-reruns must be >= 0*")
+
+
+@pytest.mark.parametrize(
+    ("function_error", "module_error", "teardown_condition"),
+    [
+        (False, False, False),
+        (False, True, False),
+        (True, False, False),
+        (True, True, False),
+        (True, True, True),
+    ],
+)
+def test_max_suite_reruns_exhausted_after_teardown(
+    testdir, function_error, module_error, teardown_condition
+):
+    condition = "isinstance(error, RuntimeError)" if teardown_condition else "True"
+    function_teardown = (
+        "raise RuntimeError('function teardown error')" if function_error else "pass"
+    )
+    module_teardown = (
+        "raise ValueError('module teardown error')" if module_error else "pass"
+    )
+    testdir.makeconftest(
+        """
+        import pytest
+
+        @pytest.hookimpl(wrapper=True, tryfirst=True)
+        def pytest_runtest_teardown(item, nextitem):
+            try:
+                return (yield)
+            finally:
+                if item.name == "test_fail":
+                    # Another worker can reserve the last slot after this
+                    # worker checked the cap and suspended its finalizers.
+                    assert item.config.failures_db.try_increment_suite_reruns(1)
+
+        def pytest_runtest_logreport(report):
+            if report.when == "teardown" and report.failed:
+                assert report.rerun == 0
+        """
+    )
+    testdir.makepyfile(
+        test_first=f"""
+        from pathlib import Path
+        import pytest
+
+        @pytest.fixture(scope="module", autouse=True)
+        def module_fixture():
+            yield
+            Path("torn-down").touch()
+            {module_teardown}
+
+        @pytest.fixture(autouse=True)
+        def function_fixture():
+            yield
+            {function_teardown}
+
+        @pytest.mark.flaky(condition=lambda error: {condition})
+        def test_fail():
+            assert False
+        """,
+        test_second="""
+        from pathlib import Path
+
+        def test_pass():
+            assert Path("torn-down").exists()
+        """,
+    )
+    result = testdir.runpytest("--reruns", "1", "--max-suite-reruns", "1")
+    # With a teardown condition, the selected teardown report must also carry
+    # the later cleanup error.
+    assert_outcomes(
+        result, passed=1, failed=1, error=int(function_error or module_error)
+    )
+    if function_error:
+        result.stdout.fnmatch_lines("*RuntimeError: function teardown error*")
+    if module_error:
+        result.stdout.fnmatch_lines("*ValueError: module teardown error*")
+
+
+def test_max_suite_reruns_exhausted_logs_call_before_teardown(testdir):
+    testdir.makeconftest(
+        """
+        from pathlib import Path
+        import pytest
+
+        @pytest.hookimpl(wrapper=True, tryfirst=True)
+        def pytest_runtest_teardown(item, nextitem):
+            try:
+                return (yield)
+            finally:
+                if item.name == "test_fail":
+                    # Another worker reserves the last slot after this
+                    # worker suspended its finalizers.
+                    assert item.config.failures_db.try_increment_suite_reruns(1)
+
+        def pytest_runtest_logreport(report):
+            if report.nodeid.endswith("test_fail"):
+                with Path("events").open("a") as f:
+                    f.write(f"report {report.when}\\n")
+        """
+    )
+    testdir.makepyfile(
+        test_first="""
+        from pathlib import Path
+        import pytest
+
+        @pytest.fixture(scope="module", autouse=True)
+        def module_fixture():
+            yield
+            with Path("events").open("a") as f:
+                f.write("module teardown\\n")
+
+        def test_fail():
+            assert False
+        """,
+        test_second="""
+        def test_pass():
+            pass
+        """,
+    )
+    result = testdir.runpytest("--reruns", "1", "--max-suite-reruns", "1")
+    assert_outcomes(result, passed=1, failed=1)
+    events = (testdir.tmpdir / "events").read_text("utf-8").splitlines()
+    assert events == [
+        "report setup",
+        "report call",
+        "module teardown",
+        "report teardown",
+    ]
 
 
 def test_max_suite_reruns_preserves_fixture_teardown_when_exhausted(testdir):

@@ -28,8 +28,8 @@ Requirements
 
 You will need the following prerequisites in order to use pytest-rerunfailures:
 
-- Python 3.10+ or PyPy3
-- pytest 8.2 or newer
+- Python 3.11+ or PyPy3
+- pytest 8.3 or newer
 
 This plugin can recover from a hard crash with the following optional
 prerequisites:

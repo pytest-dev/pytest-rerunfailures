@@ -1,13 +1,11 @@
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.abspath("../src"))
 
 project = "pytest-rerunfailures"
-copyright = (
-    f"2012-{datetime.now(tz=timezone.utc).year}, Leah Klearman and pytest-dev team"
-)
+copyright = f"2012-{datetime.now(tz=UTC).year}, Leah Klearman and pytest-dev team"
 author = "Leah Klearman"
 
 extensions = [

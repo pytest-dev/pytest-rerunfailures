@@ -1,0 +1,1 @@
+Drop support for pytest 8.2. Minimum pytest version is now 8.3.
