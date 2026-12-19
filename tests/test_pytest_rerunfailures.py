@@ -3981,6 +3981,36 @@ def test_failing_subtests_are_rerun(testdir):
 
 
 @pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+@pytest.mark.parametrize(
+    ("option", "error", "should_rerun"),
+    [
+        ("--rerun-except", "ValueError", False),
+        ("--only-rerun", "TypeError", False),
+        ("--only-rerun", "ValueError", True),
+    ],
+)
+def test_subtest_rerun_filters(testdir, option, error, should_rerun):
+    testdir.makepyfile(
+        """
+        def test_subtests(request, subtests):
+            with subtests.test("fails on the first attempt"):
+                if request.node.execution_count == 1:
+                    raise ValueError("first attempt")
+            with subtests.test("passes"):
+                pass
+        """,
+    )
+
+    result = testdir.runpytest("--reruns", "1", option, error)
+    if should_rerun:
+        assert result.ret == 0
+        assert_outcomes(result, passed=1, rerun=1)
+    else:
+        assert result.ret == 1
+        assert_outcomes(result, passed=0, failed=2)
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
 def test_failing_subtest_condition_receives_its_exception_once(testdir):
     testdir.makepyfile(
         """

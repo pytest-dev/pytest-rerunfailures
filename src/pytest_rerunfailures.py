@@ -1443,10 +1443,11 @@ def pytest_runtest_makereport(item, call):
         _test_failed_statuses.get(result.when, False) or result.failed
     )
     item._test_failed_statuses = _test_failed_statuses
-    item._terminal_errors[result.when] = _should_hard_fail_on_error(
-        item, result, call.excinfo
-    )
-    # subtests emit extra "call" reports, so accumulate rather than overwrite
+    # Subtests emit extra "call" reports. Keep an earlier failure or xfail
+    # even when a later subtest or the enclosing test passes.
+    item._terminal_errors[result.when] = item._terminal_errors.get(
+        result.when, False
+    ) or _should_hard_fail_on_error(item, result, call.excinfo)
     item._test_xfailed[result.when] = item._test_xfailed.get(
         result.when, False
     ) or hasattr(result, "wasxfail")

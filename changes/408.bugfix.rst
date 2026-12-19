@@ -1,0 +1,1 @@
+Respect ``--only-rerun`` and ``--rerun-except`` for failed pytest 9 subtests, even when the enclosing test passes.
