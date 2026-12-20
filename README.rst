@@ -96,9 +96,27 @@ Fixture support
 ---------------
 
 Failures during fixture setup or ``setup_class`` are also rerun. This includes
-class-, module-, package-, and session-scoped fixtures. A rerun repeats only
-the affected test item: fixtures that have already completed setup remain
-cached at their scope and are torn down once after reruns.
+class-, module-, package-, and session-scoped fixtures. Once setup succeeds,
+fixtures in these scopes stay cached across reruns and are torn down once
+when their scope ends.
+
+A rerun repeats only the affected test case and reuses the values passed to
+``@pytest.mark.parametrize``. For example,
+``@pytest.mark.parametrize("timestamp", [time.time()])`` reads the clock when
+pytest imports the test module. To read the clock on each attempt, remove
+that decorator and keep ``timestamp`` as a test argument. The following
+fixture runs before each attempt because its default scope is ``function``.
+
+.. code-block:: python
+
+   import time
+
+   import pytest
+
+
+   @pytest.fixture
+   def timestamp():
+       return time.time()
 
 .. END-FIXTURES
 
