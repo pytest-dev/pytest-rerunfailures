@@ -1229,6 +1229,28 @@ def test_rerun_on_package_scope_fixture_with_reruns(testdir):
     assert events == ["setup", "setup", "teardown"]
 
 
+def test_rerun_reuses_parameter_and_recreates_function_fixture(testdir):
+    testdir.makepyfile(
+        """
+        import pytest
+
+        readings = iter([1, 2, 3])
+        attempts = []
+
+        @pytest.fixture
+        def timestamp():
+            return next(readings)
+
+        @pytest.mark.parametrize("collected_at", [next(readings)])
+        def test_timestamps(collected_at, timestamp):
+            attempts.append((collected_at, timestamp))
+            assert attempts == [(1, 2), (1, 3)]
+        """
+    )
+    result = testdir.runpytest("--reruns", "1")
+    assert_outcomes(result, passed=1, rerun=1)
+
+
 def test_rerun_recreates_test_class_instance(testdir):
     """
     Case: state stored on ``self`` by a failed attempt must not leak into the
