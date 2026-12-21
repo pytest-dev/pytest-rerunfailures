@@ -4043,6 +4043,51 @@ def test_unrelated_report_id_does_not_prevent_failing_subtest_rerun(testdir):
 
 
 @pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+@pytest.mark.parametrize(
+    "args",
+    [
+        (),
+        pytest.param(
+            ("-p", "xdist", "-n", "1"),
+            marks=pytest.mark.skipif(not has_xdist, reason="requires xdist"),
+        ),
+    ],
+)
+def test_subtest_rerun_without_terminal(testdir, args):
+    testdir.makepyfile(
+        """
+        def test_subtests(request, subtests):
+            for n in range(2):
+                with subtests.test(n=n):
+                    assert request.node.execution_count == 2
+        """,
+    )
+
+    result = testdir.runpytest("-p", "no:terminal", "--reruns", "1", *args)
+    assert result.ret == pytest.ExitCode.OK
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
+def test_subtest_rerun_without_terminal_keeps_earlier_failure(testdir):
+    test_file = testdir.makepyfile(
+        """
+        attempts = 0
+
+        def test_subtests(subtests):
+            global attempts
+            attempts += 1
+            with subtests.test():
+                assert attempts > 2
+        """,
+    )
+
+    result = testdir.runpytest(
+        "-p", "no:terminal", "--reruns", "1", "--keep-duplicates", test_file, test_file
+    )
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.mark.skipif(not has_subtests, reason="Only supported on pytest 9.0 and newer")
 def test_too_many_failing_subtests_are_failures(testdir):
     testdir.makepyfile(
         """
