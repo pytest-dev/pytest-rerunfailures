@@ -1134,13 +1134,40 @@ class ClientStatusDB(SocketDB):
         return self._get("__suite__", "r")
 
 
-def _junitxml_case_key(report):
+def _report_key(report):
     return (
         report.nodeid,
         getattr(report, "worker_id", None),
         getattr(report, "item_index", None),
         getattr(report, "node", None),
     )
+
+
+def pytest_sessionstart(session):
+    if SubtestReport is not None and not session.config.pluginmanager.hasplugin(
+        "terminalreporter"
+    ):
+        session.config.pluginmanager.register(_SubtestFailureCounter(session))
+
+
+class _SubtestFailureCounter:
+    """Account for superseded failures without the terminal reporter's stats."""
+
+    def __init__(self, session):
+        self.session = session
+        self.failures = {}
+
+    def pytest_runtest_logreport(self, report):
+        key = _report_key(report)
+        if isinstance(report, SubtestReport):
+            if report.failed and not hasattr(report, "wasxfail"):
+                self.failures[key] = self.failures.get(key, 0) + 1
+        elif report.when == "teardown":
+            # A final teardown keeps its failures, even if the same node ID
+            # is collected again. Only a retried attempt is superseded.
+            failed = self.failures.pop(key, 0)
+            if getattr(report, "rerun_teardown", False):
+                self.session.testsfailed -= failed
 
 
 def _open_junit_reporter(xml, report):
@@ -1182,7 +1209,7 @@ class _JUnitXmlRerunHooks:
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_logreport(self, report):
         xml = self.config.stash.get(xml_key, None)
-        key = _junitxml_case_key(report)
+        key = _report_key(report)
         is_subtest = SubtestReport is not None and isinstance(report, SubtestReport)
         if xml is not None and is_subtest:
             if report.failed:
