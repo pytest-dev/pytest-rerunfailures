@@ -1,7 +1,10 @@
 import random
 import re
+import socket
+import threading
 import time
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from textwrap import indent
 from types import SimpleNamespace
 from unittest import mock
@@ -515,6 +518,31 @@ def test_sock_recv_raises_connection_error_on_eof():
     connection.recv.assert_called_once_with(1)
 
 
+def test_server_statusdb_close_stops_listening_and_accept_thread():
+    before = set(threading.enumerate())
+    server = ServerStatusDB()
+    port = server.sock_port
+    accept_threads = [t for t in threading.enumerate() if t not in before]
+
+    try:
+        server.close()
+
+        assert server.sock.fileno() == -1
+        with pytest.raises(OSError):
+            with socket.socket() as client:
+                client.settimeout(2)
+                client.connect(("127.0.0.1", port))
+        assert accept_threads, "ServerStatusDB did not start an accept thread"
+        assert not any(t.is_alive() for t in accept_threads)
+    finally:
+        with suppress(OSError):
+            server.sock.shutdown(socket.SHUT_RDWR)
+        with suppress(OSError):
+            server.sock.close()
+        for thread in accept_threads:
+            thread.join(timeout=2)
+
+
 @pytest.mark.parametrize(
     "authentication",
     [
@@ -599,6 +627,27 @@ def test_xdist_workers_close_statusdb_connection(testdir, monkeypatch):
     assert_outcomes(result, passed=1)
     assert "unclosed <socket" not in result.stdout.str()
     assert "unclosed <socket" not in result.stderr.str()
+
+
+@pytest.mark.skipif(not has_xdist, reason="requires xdist with crashitem")
+def test_xdist_controller_closes_statusdb_connection(testdir, monkeypatch):
+    testdir.makepyfile(test_example="def test_pass(): pass")
+    monkeypatch.chdir(testdir.tmpdir)
+    captured = {}
+
+    class CaptureConfig:
+        @pytest.hookimpl(trylast=True)
+        def pytest_unconfigure(self, config):
+            captured["db"] = getattr(config, "failures_db", None)
+
+    result = pytest.main(
+        ["test_example.py", "-q", "-p", "xdist", "-n", "1", "--reruns", "1"],
+        plugins=[CaptureConfig()],
+    )
+
+    assert result == pytest.ExitCode.OK
+    assert isinstance(captured["db"], ServerStatusDB)
+    assert captured["db"].sock.fileno() == -1
 
 
 def test_rerun_passes_after_temporary_test_failure_with_flaky_mark(testdir):

@@ -996,6 +996,8 @@ class SocketDB(StatusDB):
 
 
 class ServerStatusDB(SocketDB):
+    _ACCEPT_TIMEOUT = 0.1
+
     def __init__(self) -> None:
         super().__init__()
         self.token = secrets.token_hex(32)
@@ -1003,19 +1005,42 @@ class ServerStatusDB(SocketDB):
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
         self.rerunfailures_db: dict[str, dict[str, int]] = {}
-        t = threading.Thread(target=self.run_server, daemon=True)
-        t.start()
+        self._closed = threading.Event()
+        self.sock.listen()
+        self.sock.settimeout(self._ACCEPT_TIMEOUT)
+        self._accept_thread = threading.Thread(target=self.run_server, daemon=True)
+        self._accept_thread.start()
 
     @property
     def sock_port(self):
         return self.sock.getsockname()[1]
 
     def run_server(self):
-        self.sock.listen()
-        while True:
-            conn, _ = self.sock.accept()
+        while not self._closed.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                if self._closed.is_set():
+                    break
+                raise
+            if self._closed.is_set():
+                conn.close()
+                break
+            # A timeout on the listening socket must not time out idle workers.
+            conn.settimeout(None)
             t = threading.Thread(target=self.run_connection, args=(conn,), daemon=True)
             t.start()
+
+    def close(self) -> None:
+        self._closed.set()
+        # shutdown wakes a blocking accept on POSIX; the accept timeout covers
+        # platforms where shutdown is not supported on a listening socket.
+        with suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self._accept_thread.join()
+        self.sock.close()
 
     def run_connection(self, conn):
         with conn, suppress(ConnectionError):
