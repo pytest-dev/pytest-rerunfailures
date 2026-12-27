@@ -420,7 +420,8 @@ def get_reruns_condition(item, failures=()):
     condition_results = getattr(item, "_rerun_condition_results", {})
     failures = list(failures)
     if not failures:
-        failures = [("attempt", 0, None)]
+        # A condition is a retry decision for an actual failed phase.
+        return False
     if not callable(condition) and not isinstance(condition, str):
         failures = failures[:1]
 
