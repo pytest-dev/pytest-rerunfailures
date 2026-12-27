@@ -2388,6 +2388,42 @@ def test_condition_can_inspect_exception_attributes(testdir, condition):
     assert_outcomes(result, passed=1, rerun=1)
 
 
+@pytest.mark.parametrize("condition", ["should_retry", "'should_retry(error)'"])
+@pytest.mark.parametrize("fails_once", [False, True])
+def test_condition_is_not_evaluated_on_success(testdir, condition, fails_once):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        class ServiceError(Exception):
+            status = 503
+
+        attempts = 0
+        condition_calls = []
+
+        def should_retry(error):
+            condition_calls.append(error)
+            return error.status == 503
+
+        @pytest.mark.flaky(reruns=1, condition={condition})
+        def test_service():
+            global attempts
+            attempts += 1
+            if {fails_once!r} and attempts == 1:
+                raise ServiceError
+
+        def test_condition_calls():
+            assert len(condition_calls) == int({fails_once!r})
+            assert all(isinstance(error, ServiceError) for error in condition_calls)
+        """
+    )
+
+    result = testdir.runpytest()
+
+    assert_outcomes(result, passed=2, rerun=int(fails_once))
+    assert "Error evaluating 'flaky' condition" not in result.stdout.str()
+
+
 @pytest.mark.parametrize(
     "condition",
     ["lambda error: error.status == 429", "'error.status == 429'"],

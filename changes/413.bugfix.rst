@@ -1,0 +1,1 @@
+Do not evaluate flaky marker conditions when a test attempt has no failed phases.
