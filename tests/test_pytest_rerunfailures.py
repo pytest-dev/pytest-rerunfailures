@@ -140,6 +140,13 @@ def test_no_error_when_run_with_pdb_and_zero_reruns(testdir):
     assert_outcomes(result)
 
 
+def test_force_zero_reruns_with_pdb_does_not_warn(testdir):
+    testdir.makepyfile("def test_pass(): pass")
+    result = testdir.runpytest("--reruns", "2", "--force-reruns", "0", "--pdb")
+    assert_outcomes(result)
+    result.stdout.no_fnmatch_line("*--reruns incompatible with --pdb*")
+
+
 def test_pdb_disables_reruns_ini(testdir):
     make_dummy_pdb(testdir)
     testdir.makepyfile("def test_fail(): assert False")
@@ -3252,6 +3259,17 @@ def test_native_toml_invalid_parameters_not_used(testdir, config, args, marker):
     result = testdir.runpytest(*args)
 
     assert_outcomes(result, passed=0, failed=1, rerun=1)
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9, 0), reason="pytest.toml needs pytest 9.0+"
+)
+def test_force_zero_reruns_ignores_overridden_native_toml_count(testdir):
+    testdir.makepyfile("def test_pass(): pass")
+    testdir.makefile(".toml", pytest="[pytest]\nreruns = true\n")
+    result = testdir.runpytest("--force-reruns", "0")
+    assert result.ret == pytest.ExitCode.OK
+    assert_outcomes(result)
 
 
 def test_run_session_teardown_once_after_reruns(testdir):

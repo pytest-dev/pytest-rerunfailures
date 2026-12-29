@@ -252,7 +252,9 @@ def check_options(config):
         and config.option.max_suite_reruns < 0
     ):
         raise pytest.UsageError("--max-suite-reruns must be >= 0")
-    reruns = config.getoption("force_reruns") or _get_global_reruns(config)
+    reruns = config.getoption("force_reruns")
+    if reruns is None:
+        reruns = _get_global_reruns(config)
     if not config.getoption("collectonly") and reruns:
         if config.option.usepdb:  # a core option
             _warn_pdb_disables_reruns(config)
@@ -260,9 +262,7 @@ def check_options(config):
     # The ini delay settings are otherwise read when the first test runs, where
     # an invalid value surfaces as an INTERNALERROR under xdist. Read them here
     # in the cases where tests without a flaky marker would use them.
-    if config.getoption("force_reruns") is not None or (
-        _get_global_reruns(config) is not None
-    ):
+    if reruns is not None:
         for name in ("reruns_delay", "reruns_delay_backoff_factor"):
             if config.getoption(name) is None:
                 _getini_number(config, name)
