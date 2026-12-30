@@ -1,0 +1,1 @@
+Honor an explicit ``--force-reruns 0`` during configuration checks.
