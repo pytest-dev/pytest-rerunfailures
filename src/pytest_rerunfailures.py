@@ -687,15 +687,38 @@ def _get_num_failed_subtests(item):
     return 0
 
 
+def _normalize_rerun_filter(regex, regex_name):
+    """Return marker-supplied filters as a list of matchable entries."""
+
+    def is_supported(entry):
+        return isinstance(entry, (str, re.Pattern)) or (
+            isinstance(entry, type) and issubclass(entry, BaseException)
+        )
+
+    if is_supported(regex):
+        entries = [regex]
+    else:
+        try:
+            entries = list(regex)
+        except TypeError:
+            entries = [regex]
+    normalized = []
+    for entry in entries:
+        if not is_supported(entry):
+            raise pytest.UsageError(
+                f"invalid {regex_name} value in flaky marker: {entry!r} "
+                "(expected a regular expression string or pattern, "
+                "or an exception class)"
+            )
+        normalized.append(entry)
+    return normalized
+
+
 def _get_rerun_filter_regex(item, regex_name):
     rerun_marker = _get_marker(item)
 
     if rerun_marker is not None and regex_name in rerun_marker.kwargs:
-        regex = rerun_marker.kwargs[regex_name]
-        if isinstance(regex, str) or (
-            isinstance(regex, type) and issubclass(regex, BaseException)
-        ):
-            regex = [regex]
+        regex = _normalize_rerun_filter(rerun_marker.kwargs[regex_name], regex_name)
     else:
         regex = getattr(item.session.config.option, regex_name)
         if regex is None:

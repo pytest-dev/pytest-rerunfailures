@@ -1870,6 +1870,60 @@ def test_rerun_filter_ini_invalid_regex(testdir, option_name):
 
 
 @pytest.mark.parametrize(
+    "option_name,pattern",
+    [
+        ("only_rerun", "AssertionError"),
+        ("rerun_except", "ValueError"),
+    ],
+)
+def test_rerun_filter_marker_compiled_pattern(testdir, option_name, pattern):
+    """A compiled pattern is a single filter, not an iterable of filters."""
+    testdir.makepyfile(
+        f"""
+        import re
+
+        import pytest
+
+        attempts = 0
+
+        @pytest.mark.flaky(reruns=1, {option_name}=re.compile({pattern!r}))
+        def test_flaky():
+            global attempts
+            attempts += 1
+            assert attempts > 1
+        """
+    )
+
+    result = testdir.runpytest()
+    assert_outcomes(result, passed=1, rerun=1)
+    result.stdout.no_fnmatch_line("*INTERNALERROR*")
+
+
+@pytest.mark.parametrize("option_name", ["only_rerun", "rerun_except"])
+@pytest.mark.parametrize(
+    "value",
+    ["42", "[42]", "[None]", "ValueError('boom')"],
+)
+def test_rerun_filter_marker_invalid_value(testdir, option_name, value):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.mark.flaky(reruns=1, {option_name}={value})
+        def test_foo():
+            raise AssertionError("ERR")
+        """
+    )
+
+    result = testdir.runpytest()
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([
+        f"*invalid {option_name} value in flaky marker: *",
+    ])
+    result.stdout.no_fnmatch_line("*INTERNALERROR*")
+
+
+@pytest.mark.parametrize(
     "only_rerun,should_rerun",
     [
         ("MemoryError", True),

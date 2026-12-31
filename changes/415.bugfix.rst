@@ -1,0 +1,1 @@
+Report a usage error instead of an ``INTERNALERROR`` when ``only_rerun`` or ``rerun_except`` in the ``flaky`` marker contains an unsupported value, and accept compiled regular expressions as filter values.
