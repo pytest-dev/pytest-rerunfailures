@@ -4421,3 +4421,32 @@ def test_max_suite_reruns_preserves_fixture_teardown_when_exhausted(testdir):
     )
     result = testdir.runpytest("-s", "--reruns", "1", "--max-suite-reruns", "0")
     result.stdout.fnmatch_lines("*module teardown*")
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "@pytest.mark.flaky(reruns='2')",
+        "@pytest.mark.flaky(reruns=1.5)",
+        "@pytest.mark.flaky(reruns=1, reruns_delay='soon')",
+        "@pytest.mark.flaky(reruns=1, reruns_delay=None)",
+        "@pytest.mark.flaky(reruns=1, reruns_delay=float('nan'))",
+        "@pytest.mark.flaky(reruns=1, reruns_delay_backoff_factor='fast')",
+        "@pytest.mark.flaky(1, 0, 1, 'extra')",
+    ],
+)
+def test_invalid_flaky_marker_number_is_usage_error(testdir, marker):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        {marker}
+        def test_fail():
+            assert False
+        """
+    )
+
+    result = testdir.runpytest()
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines("*invalid flaky marker*")
