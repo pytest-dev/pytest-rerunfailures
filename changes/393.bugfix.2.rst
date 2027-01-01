@@ -1,0 +1,1 @@
+Keep skipped phases from a retried attempt out of the final test count and result in ``--junitxml`` reports.

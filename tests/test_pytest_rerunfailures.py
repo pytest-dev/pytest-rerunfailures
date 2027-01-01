@@ -1439,6 +1439,50 @@ def test_junitxml_teardown_rerun_stays_one_testcase(testdir):
     assert cases[0].find("failure") is None
 
 
+@pytest.mark.parametrize("skip_phase", ["setup", "call", "teardown", "both_calls"])
+def test_junitxml_rerun_skipped_phase(testdir, skip_phase):
+    testdir.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.fixture
+        def resource(request):
+            if request.node.execution_count == 1:
+                def cleanup():
+                    if "{skip_phase}" == "teardown":
+                        pytest.skip("first teardown")
+                    raise RuntimeError("retry this test")
+
+                request.addfinalizer(cleanup)
+                if "{skip_phase}" == "setup":
+                    pytest.skip("first setup")
+
+        def test_example(resource, request):
+            if request.node.execution_count == 1:
+                if "{skip_phase}" == "teardown":
+                    pytest.fail("retry this test")
+                pytest.skip("first call")
+            if "{skip_phase}" == "both_calls":
+                pytest.skip("final call")
+        """
+    )
+    result = testdir.runpytest("--reruns", "1", "--junitxml=report.xml")
+    if skip_phase == "both_calls":
+        assert_outcomes(result, passed=0, skipped=2, rerun=1)
+    else:
+        assert_outcomes(result, passed=1, skipped=1, rerun=1)
+
+    suite, cases = junitxml_suite(testdir)
+    assert len(cases) == int(suite.get("tests")) == 1
+    skipped = cases[0].findall("skipped")
+    if skip_phase == "both_calls":
+        assert suite.get("skipped") == "1"
+        assert [node.get("message") for node in skipped] == ["final call"]
+    else:
+        assert suite.get("skipped") == "0"
+        assert not skipped
+
+
 def test_junitxml_rerun_keeps_final_attempt_output(testdir):
     testdir.makepyfile(
         """
