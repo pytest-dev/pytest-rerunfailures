@@ -1177,32 +1177,32 @@ class _JUnitXmlRerunHooks:
         self._reran = set()
         self._subtest_passes = {}
         self._subtest_failures = {}
-        self._subtest_skips = {}
+        self._skips = {}
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_logreport(self, report):
         xml = self.config.stash.get(xml_key, None)
         key = _junitxml_case_key(report)
         is_subtest = SubtestReport is not None and isinstance(report, SubtestReport)
-        if xml is not None and is_subtest:
+        if xml is not None and report.skipped:
+            self._skips[key] = self._skips.get(key, 0) + 1
+        elif xml is not None and is_subtest:
             if report.failed:
                 self._subtest_failures[key] = self._subtest_failures.get(key, 0) + 1
             elif report.passed:
                 self._subtest_passes[key] = self._subtest_passes.get(key, 0) + 1
-            elif report.skipped:
-                self._subtest_skips[key] = self._subtest_skips.get(key, 0) + 1
         elif xml is not None and report.when == "call" and report.passed:
             self._passed_calls[key] = self._passed_calls.get(key, 0) + 1
 
         passed_calls = 0
         subtest_passes = 0
         subtest_failures = 0
-        subtest_skips = 0
+        skips = 0
         if xml is not None and report.when == "teardown":
             passed_calls = self._passed_calls.pop(key, 0)
             subtest_passes = self._subtest_passes.pop(key, 0)
             subtest_failures = self._subtest_failures.pop(key, 0)
-            subtest_skips = self._subtest_skips.pop(key, 0)
+            skips = self._skips.pop(key, 0)
 
         rerun_teardown = bool(getattr(report, "rerun_teardown", False))
         if rerun_teardown:
@@ -1249,10 +1249,10 @@ class _JUnitXmlRerunHooks:
                 xml.stats["failure"] -= subtest_failures
                 if reporter is not None:
                     _drop_last_nodes(reporter.nodes, "failure", subtest_failures)
-            if subtest_skips:
-                xml.stats["skipped"] -= subtest_skips
+            if skips:
+                xml.stats["skipped"] -= skips
                 if reporter is not None:
-                    _drop_last_nodes(reporter.nodes, "skipped", subtest_skips)
+                    _drop_last_nodes(reporter.nodes, "skipped", skips)
         return result
 
 
