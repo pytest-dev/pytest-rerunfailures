@@ -1,6 +1,7 @@
 import hashlib
 import importlib.metadata
 import inspect
+import math
 import os
 import platform
 import re
@@ -279,6 +280,45 @@ def check_options(config):
 
 def _get_marker(item):
     return item.get_closest_marker("flaky")
+
+
+def pytest_collection_modifyitems(items):
+    # Validate the numeric flaky marker arguments here, so that a typo such
+    # as reruns_delay="soon" is a usage error instead of an INTERNALERROR
+    # from the runtest protocol, where no test has run yet.
+    for item in items:
+        marker = _get_marker(item)
+        if marker is None:
+            continue
+        if len(marker.args) > 3:
+            raise pytest.UsageError(
+                f"invalid flaky marker on {item.nodeid}: expected at most "
+                f"3 positional arguments, got {len(marker.args)}"
+            )
+        values = {}
+        for index, name in enumerate(
+            ("reruns", "reruns_delay", "reruns_delay_backoff_factor")
+        ):
+            if name in marker.kwargs:
+                values[name] = marker.kwargs[name]
+            elif len(marker.args) > index:
+                values[name] = marker.args[index]
+        for name, value in values.items():
+            if name == "reruns":
+                valid = isinstance(value, int) and not isinstance(value, bool)
+                expected = "an integer"
+            else:
+                valid = (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                )
+                expected = "a finite number"
+            if not valid:
+                raise pytest.UsageError(
+                    f"invalid flaky marker value for {name} on "
+                    f"{item.nodeid}: {value!r} (expected {expected})"
+                )
 
 
 def _warn_pdb_disables_reruns(config, item=None):
